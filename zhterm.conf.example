@@ -17,8 +17,12 @@ foreground = #d4d4d4
 [ime]
 # 啟動時的輸入模式：off（英）、zhuyin、pinyin、cangjie
 startup_mode = off
-# Shift+Space 依序切換的順序，off 代表英文
-cycle_order = zhuyin, pinyin, cangjie, off
+# 單按 Shift 切換中／英（比照微軟注音）
+shift_toggle = true
+# Ctrl+Shift+Space 切換輸入法的順序（第一個為預設的中文輸入法）
+cycle_order = zhuyin, pinyin, cangjie
+# 注音選字後顯示關聯詞（Shift+數字選取）
+associated_phrases = false
 # 中文模式下使用全形標點
 full_width_punctuation = true
 # 每頁候選字數（3–9）

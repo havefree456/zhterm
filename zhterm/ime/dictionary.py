@@ -49,10 +49,43 @@ class BopomofoDictionary(object):
         self._toneless = None
         self._by_first = None
         self._toneless_cache = None
+        self._assoc = None
 
     @classmethod
     def load(cls, path):
         return cls(read_text(path))
+
+    def associated(self, text, reading, limit=100):
+        """關聯詞：以 text（讀音 reading）開頭的較長詞，分數高到低。
+        回傳 [(完整詞, 完整讀音)]"""
+        if not text:
+            return []
+        if self._assoc is None:
+            self._build_assoc()
+        prefix = reading + '-'
+        out = []
+        for phrase, key in self._assoc.get(text[0], ()):
+            if len(phrase) > len(text) and phrase.startswith(text) and key.startswith(prefix):
+                out.append((phrase, key))
+                if len(out) >= limit:
+                    break
+        return out
+
+    def _build_assoc(self):
+        assoc = {}
+        for key, raw in self.index.items():
+            if '-' not in key:
+                continue
+            n = key.count('-') + 1
+            parts = raw.split('\t')
+            for i in range(0, len(parts) - 1, 2):
+                phrase = parts[i]
+                if len(phrase) == n:  # 只收字數與音節數相同的詞，才能補上讀音
+                    assoc.setdefault(phrase[0], []).append((float(parts[i + 1]), phrase, key))
+        self._assoc = {}
+        for ch, lst in assoc.items():
+            lst.sort(key=lambda e: -e[0])
+            self._assoc[ch] = [(p, k) for (_s, p, k) in lst]
 
     def get(self, reading):
         lst = self._cache.get(reading)

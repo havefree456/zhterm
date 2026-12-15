@@ -1,11 +1,21 @@
 # -*- coding: utf-8 -*-
-"""注音輸入（標準／大千鍵盤排列），整句智慧選字
+"""注音輸入（標準／大千鍵盤排列），整句智慧選字，操作方式比照微軟注音
 
   1ㄅ 2ㄉ 3ˇ 4ˋ 5ㄓ 6ˊ 7˙ 8ㄚ 9ㄞ 0ㄢ -ㄦ
   qㄆ wㄊ eㄍ rㄐ tㄔ yㄗ uㄧ iㄛ oㄟ pㄣ
   aㄇ sㄋ dㄎ fㄑ gㄕ hㄘ jㄨ kㄜ lㄠ ;ㄤ
   zㄈ xㄌ cㄏ vㄒ bㄖ nㄙ mㄩ ,ㄝ .ㄡ /ㄥ
   空白鍵：一聲
+
+組字區：
+  ↓ 或 空白鍵（沒有注音符號時）  開啟候選字視窗
+  ↑                         不開視窗，直接換成下一個候選字
+  ← → Home End              移動游標；候選字是游標後面那個字（游標在最後時為最後一個字）
+  Enter                     送出；Esc 清除整個組字區
+候選字視窗：
+  ↓ ↑ 移動、空白鍵／PageDown 下一頁、PageUp 上一頁、Tab 或 → 展開成表格、
+  數字鍵或 Enter 選字（選字後游標移到下一個字）、Esc 關閉；最後一個候選是注音本身
+關聯詞（設定開啟時）：選字後顯示接續的詞，Shift + 數字選取、空白鍵下一頁
 """
 
 from .dictionary import walk, apply_preference, top_entry
@@ -30,6 +40,7 @@ INITIALS = 'ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙ'
 MEDIALS = 'ㄧㄨㄩ'
 MAX_SPAN = 8
 DIGITS = '123456789'
+SHIFT_DIGITS = '!@#$%^&*('   # 美式鍵盤的 Shift+1 … Shift+9
 
 
 class ZhuyinScheme(object):
@@ -45,15 +56,19 @@ class ZhuyinScheme(object):
     def reset(self):
         self.syllables = []
         self.cursor = 0
-        self.pins = []          # [(start, end, text)]
+        self.pins = []          # [(start, end, text, 延後學習的 key 或 None)]
         self.partial = {'i': '', 'm': '', 'f': ''}
-        self.cand = None
+        self.cand = None        # 轉換候選字視窗
+        self.assoc = None       # 關聯詞視窗
 
     def partial_text(self):
         return self.partial['i'] + self.partial['m'] + self.partial['f']
 
     def is_composing(self):
         return bool(self.syllables) or self.partial_text() != ''
+
+    def has_window(self):
+        return self.cand is not None or self.assoc is not None
 
     def handle(self, inp):
         """inp: ('char', ch, last_char) 或 ('key', name)。回傳 dict（commit / bell / passthrough）"""
@@ -63,6 +78,17 @@ class ZhuyinScheme(object):
 
     # ------------------------------------------------------------------
     def _char(self, ch, last_char):
+        if self.assoc is not None:
+            if ch in SHIFT_DIGITS:
+                item = self.assoc.pick(SHIFT_DIGITS.index(ch))
+                if item:
+                    self._select_assoc(item)
+                return {}
+            if ch == ' ':
+                self.assoc.next_page()
+                return {}
+            self.assoc = None   # 其他按鍵：關閉關聯詞並照常處理
+
         if self.cand is not None:
             if ch in DIGITS:
                 item = self.cand.pick(int(ch) - 1)
@@ -72,7 +98,7 @@ class ZhuyinScheme(object):
             if ch == ' ':
                 self.cand.next_page()
                 return {}
-            self.cand = None  # 其他按鍵：關閉候選窗並照常處理
+            self.cand = None   # 其他按鍵：關閉候選窗並照常處理
 
         comp = LAYOUT.get(ch)
         if comp:
@@ -93,7 +119,7 @@ class ZhuyinScheme(object):
                     self._open_candidates()
                     return {}
                 return {'commit': ' '}
-            return {'bell': '請先輸入注音符號（數字請用數字鍵盤，或按 Shift+Space 切換英文）'}
+            return {'bell': '請先輸入注音符號（數字請用數字鍵盤，或按 Shift 切換英文）'}
 
         # 其他字元（大寫英文、標點、符號）：先送出組字內容，再輸入該字元
         pre = self.flush()
@@ -104,28 +130,45 @@ class ZhuyinScheme(object):
         if not self.is_composing():
             return {'passthrough': True}
 
-        if self.cand is not None:
-            if name == 'Left':
-                self.cand.move(-1)
+        if self.assoc is not None:
+            if name == 'Escape':
+                self.assoc = None
                 return {}
-            if name == 'Right':
-                self.cand.move(1)
+            if name == 'PageDown':
+                self.assoc.next_page()
                 return {}
-            if name in ('Up', 'PageUp'):
-                self.cand.prev_page()
+            if name == 'PageUp':
+                self.assoc.prev_page()
                 return {}
-            if name in ('Down', 'PageDown'):
-                self.cand.next_page()
-                return {}
-            if name == 'Enter':
-                item = self.cand.current()
+            self.assoc = None
+
+        c = self.cand
+        if c is not None:
+            if name == 'Down':
+                c.move_row(1) if c.expanded else c.move(1)
+            elif name == 'Up':
+                c.move_row(-1) if c.expanded else c.move(-1)
+            elif name in ('Right', 'Tab'):
+                if c.expanded:
+                    c.move(1)
+                else:
+                    c.expanded = True
+            elif name == 'Left':
+                c.move(-1) if c.expanded else c.prev_page()
+            elif name == 'PageDown':
+                c.next_page()
+            elif name == 'PageUp':
+                c.prev_page()
+            elif name == 'Enter':
+                item = c.current()
                 if item:
                     self._select(item)
-                return {}
-            if name in ('Escape', 'Backspace'):
+            elif name in ('Escape', 'Backspace'):
                 self.cand = None
-                return {}
-            self.cand = None
+            else:
+                self.cand = None
+                return self._key(name)
+            return {}
 
         p = self.partial_text()
         n = len(self.syllables)
@@ -163,14 +206,17 @@ class ZhuyinScheme(object):
             if not p and n:
                 self._open_candidates()
             return {}
+        if name == 'Up':
+            if not p and n:
+                self._cycle_candidate()
+            return {}
         if name == 'Enter':
             return {'commit': self.flush()}
         if name == 'Escape':
-            if p:
-                self.partial = {'i': '', 'm': '', 'f': ''}
-            else:
-                self.reset()
+            self.reset()   # 微軟注音：Esc 清除整個組字區
             return {}
+        if name == 'Tab':
+            return {'commit': self.flush(), 'passthrough': True}
         return {}
 
     # ------------------------------------------------------------------
@@ -186,28 +232,29 @@ class ZhuyinScheme(object):
         if len(self.syllables) > limit:
             first = self._walk()[0]
             k = first[1]
+            self._learn_pins(lambda p: p[1] <= k)
             del self.syllables[:k]
-            self.pins = [(s - k, e - k, t) for (s, e, t) in self.pins if s >= k]
+            self.pins = [(s - k, e - k, t, l) for (s, e, t, l) in self.pins if s >= k]
             self.cursor = max(0, self.cursor - k)
             return {'commit': first[2]}
         return {}
 
     def _insert_at(self, k, reading):
         self.syllables.insert(k, reading)
-        self.pins = [((s + 1, e + 1, t) if s >= k else (s, e, t))
-                     for (s, e, t) in self.pins if not (s < k < e)]
+        self.pins = [((s + 1, e + 1, t, l) if s >= k else (s, e, t, l))
+                     for (s, e, t, l) in self.pins if not (s < k < e)]
 
     def _remove_at(self, k):
         del self.syllables[k]
-        self.pins = [((s - 1, e - 1, t) if s > k else (s, e, t))
-                     for (s, e, t) in self.pins if not (s <= k < e)]
+        self.pins = [((s - 1, e - 1, t, l) if s > k else (s, e, t, l))
+                     for (s, e, t, l) in self.pins if not (s <= k < e)]
 
     @staticmethod
     def _pref_key(key):
         return 'zhuyin:' + key
 
     def _lookup(self, i, j):
-        for (s, e, t) in self.pins:
+        for (s, e, t, _l) in self.pins:
             if s == i and e == j:
                 return (t, 0.0)
             if s < j and i < e:
@@ -221,27 +268,102 @@ class ZhuyinScheme(object):
     def _walk(self):
         return walk(len(self.syllables), self._lookup, MAX_SPAN) or []
 
-    def _open_candidates(self):
+    def _target(self):
+        """候選字的目標：游標後面那個字；游標在最後時為最後一個字"""
         n = len(self.syllables)
-        e = min(n, max(self.cursor, 1))
+        return self.cursor if self.cursor < n else n - 1
+
+    def _candidate_items(self):
+        n = len(self.syllables)
+        if not n:
+            return []
         items = []
-        for length in range(min(MAX_SPAN, e), 0, -1):
-            s = e - length
+        if self.cursor < n:
+            # 游標在中間：從游標開始的詞（長的在前）
+            s = self.cursor
+            spans = [(s, s + length) for length in range(min(MAX_SPAN, n - s), 0, -1)]
+        else:
+            # 游標在最後：以最後一個字結尾的詞（長的在前）
+            spans = [(n - length, n) for length in range(min(MAX_SPAN, n), 0, -1)]
+        for (s, e) in spans:
             key = '-'.join(self.syllables[s:e])
             entries = apply_preference(self.dict.get(key), self.user.preferred(self._pref_key(key)))
             for text, _score in entries:
                 items.append({'text': text, 'start': s, 'end': e, 'key': key})
+        # 最後一個候選字：注音本身
+        t = self._target()
+        reading = self.syllables[t]
+        if not any(i['text'] == reading and i['end'] - i['start'] == 1 for i in items):
+            items.append({'text': reading, 'start': t, 'end': t + 1, 'key': reading, 'reading': True})
+        return items
+
+    def _open_candidates(self):
+        items = self._candidate_items()
         self.cand = CandidateList(items, self.options['page_size']) if items else None
 
-    def _select(self, item):
-        self.pins = [(s, e, t) for (s, e, t) in self.pins if not (s < item['end'] and item['start'] < e)]
-        self.pins.append((item['start'], item['end'], item['text']))
-        self.user.pick(self._pref_key(item['key']), item['text'])
+    def _replace_pin(self, start, end, text, learn_key=None):
+        self.pins = [p for p in self.pins if not (p[0] < end and start < p[1])]
+        self.pins.append((start, end, text, learn_key))
+
+    def _select(self, item, advance=True):
+        """從候選窗選字"""
+        self._replace_pin(item['start'], item['end'], item['text'])
+        if not item.get('reading'):
+            self.user.pick(self._pref_key(item['key']), item['text'])
         self.cand = None
+        if advance and self.cursor < len(self.syllables):
+            self.cursor = item['end']   # 選字後游標移到所選的字詞後面
+        if (self.options.get('associated') and not item.get('reading')
+                and item['end'] == len(self.syllables)):
+            self._open_assoc(item)
+
+    def _cycle_candidate(self):
+        """↑：不開候選窗，直接換成下一個候選字"""
+        items = self._candidate_items()
+        if not items:
+            return
+        t = self._target()
+        current = next((seg for seg in self._walk() if seg[0] <= t < seg[1]), None)
+        idx = -1
+        if current is not None:
+            for i, it in enumerate(items):
+                if (it['start'], it['end'], it['text']) == current:
+                    idx = i
+                    break
+        nxt = items[(idx + 1) % len(items)]
+        # 連按 ↑ 會經過很多候選字，送出時才學習最後選定的字
+        learn = None if nxt.get('reading') else self._pref_key(nxt['key'])
+        self._replace_pin(nxt['start'], nxt['end'], nxt['text'], learn)
+
+    def _open_assoc(self, item):
+        items = []
+        n_sel = item['end'] - item['start']
+        for phrase, key in self.dict.associated(item['text'], item['key']):
+            rest = key.split('-')[n_sel:]
+            items.append({'text': phrase[len(item['text']):], 'phrase': phrase, 'key': key,
+                          'start': item['start'], 'sel_end': item['end'], 'rest': rest})
+        self.assoc = CandidateList(items, self.options['page_size'], kind='assoc') if items else None
+
+    def _select_assoc(self, item):
+        s, e, rest = item['start'], item['sel_end'], item['rest']
+        for k, syl in enumerate(rest):
+            self._insert_at(e + k, syl)
+        end = e + len(rest)
+        self._replace_pin(s, end, item['phrase'])
+        self.user.pick(self._pref_key(item['key']), item['phrase'])
+        if self.cursor >= e:
+            self.cursor += len(rest)
+        self.assoc = None
+
+    def _learn_pins(self, predicate=lambda p: True):
+        for p in self.pins:
+            if p[3] and predicate(p):
+                self.user.pick(p[3], p[2])
 
     def flush(self):
         """送出目前組字結果（整句轉換），並清空組字區"""
         text = ''.join(t for (_s, _e, t) in self._walk()) + self.partial_text()
+        self._learn_pins()
         self.reset()
         return text
 
@@ -261,8 +383,9 @@ class ZhuyinScheme(object):
             else:
                 before += t
         p = self.partial_text()
+        window = self.cand if self.cand is not None else self.assoc
         return {
             'preedit': before + p + after,
             'caret': None if c == len(self.syllables) else len(before + p),
-            'candidates': self.cand.view() if self.cand is not None else None,
+            'candidates': window.view() if window is not None else None,
         }

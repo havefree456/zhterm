@@ -3,7 +3,9 @@
 
 按鍵處理流程：
   在 VTE 處理按鍵之前攔截 key-press-event。
-  英文模式只處理 Shift+Space 與程式快速鍵，其餘照常交給 VTE。
+  切換鍵比照微軟注音：單按 Shift 切換中／英、Shift+Space 切換全形／半形，
+  另以 Ctrl+Shift+Space 切換注音／拼音／倉頡。
+  英文模式只處理切換鍵與程式快速鍵（全形時另把英數字轉成全形），其餘照常交給 VTE。
   中文模式下按鍵送進輸入法，組好的文字用 feed_child 送給 shell。
   組字內容與候選字以浮動標籤顯示在游標位置。
 """
@@ -24,7 +26,8 @@ from gi.repository import Gdk, Gio, GLib, Gtk, Pango, Vte  # noqa: E402
 from . import __version__  # noqa: E402
 from .config import Config, UserDictStore  # noqa: E402
 from .ime import Engine, SCHEMES, UserModel  # noqa: E402
-from .ime.punctuation import CTRL_PUNCT  # noqa: E402
+from .ime.punctuation import ctrl_symbol, full_width_char, full_width_text  # noqa: E402
+from .ime.special import SpecialInput  # noqa: E402
 
 APP_ID = 'org.zhterm.Zhterm'
 CARET = '▏'
@@ -47,7 +50,8 @@ NUMPAD = {
     'KP_Prior': '9', 'KP_Page_Up': '9', 'KP_Delete': '.',
 }
 
-CTRL_PUNCT_KEYS = {'apostrophe': "'", 'comma': ',', 'period': '.', 'semicolon': ';'}
+SHIFT_KEYS = ('Shift_L', 'Shift_R')
+SHIFT_TAP_MS = 1000   # 按住 Shift 超過這個時間才放開，不算「單按」
 
 # Tango 調色盤（與 GNOME Terminal 預設相近）
 PALETTE = [
@@ -65,6 +69,9 @@ CSS = """
 .zh-mode.zh-on { background-color: #b36b00; }
 """
 
+HIGHLIGHT = '<span background="#094771" foreground="#ffffff">%s</span>'
+DIM = '<span foreground="#8a8a8a">%s</span>'
+
 
 def rgba(spec):
     c = Gdk.RGBA()
@@ -77,8 +84,33 @@ def esc(text):
     return GLib.markup_escape_text(text)
 
 
-def mode_label(mode):
-    return '英' if mode == 'off' else '中·' + SCHEMES[mode]
+def mode_label(mode, full_width=False):
+    label = '英' if mode == 'off' else '中·' + SCHEMES[mode]
+    return label + ('・全形' if full_width else '')
+
+
+def candidate_markup(cands):
+    """候選字視窗內容：直式清單；表格檢視時每頁一列；關聯詞加上說明"""
+    lines = []
+    if cands.get('kind') == 'assoc':
+        lines.append(DIM % '關聯詞（Shift+數字）')
+    if cands.get('expanded'):
+        for r, row in enumerate(cands['rows']):
+            cells = []
+            for i, t in enumerate(row):
+                cell = '%d.%s' % (i + 1, esc(t))
+                if r == 0 and i == cands['highlight']:
+                    cell = HIGHLIGHT % cell
+                cells.append(cell)
+            line = '  '.join(cells)
+            lines.append(line if r == 0 else DIM % line)
+    else:
+        for i, t in enumerate(cands['items']):
+            line = ' %d  %s ' % (i + 1, esc(t))
+            lines.append(HIGHLIGHT % line if i == cands['highlight'] else line)
+    if cands['page_count'] > 1:
+        lines.append(DIM % ('%d/%d' % (cands['page'] + 1, cands['page_count'])))
+    return '\n'.join(lines)
 
 
 class TermPage(Gtk.Overlay):
@@ -146,16 +178,7 @@ class TermPage(Gtk.Overlay):
 
         self.preedit_label.set_markup('<span font_desc="%s">%s</span>' % (fd, esc(preedit)))
         if cands:
-            parts = []
-            for i, t in enumerate(cands['items']):
-                item = '%d.%s' % (i + 1, esc(t))
-                if i == cands['highlight']:
-                    item = '<span background="#094771" foreground="#ffffff">%s</span>' % item
-                parts.append(item)
-            text = '  '.join(parts)
-            if cands['page_count'] > 1:
-                text += '  <span foreground="#8a8a8a">%d/%d</span>' % (cands['page'] + 1, cands['page_count'])
-            self.cand_label.set_markup('<span font_desc="%s">%s</span>' % (fd, text))
+            self.cand_label.set_markup('<span font_desc="%s">%s</span>' % (fd, candidate_markup(cands)))
 
         # 游標位置（列需扣掉捲動量）
         col, row = term.get_cursor_position()
@@ -195,9 +218,14 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         self.app = app
         self.cfg = app.cfg
         self.mode = 'off'
+        # 單按 Shift 從英文切回中文時使用的輸入法
+        self.last_scheme = self.cfg.startup_mode if self.cfg.startup_mode != 'off' else self.cfg.cycle_order[0]
+        self.full_width = False
+        self.special = SpecialInput()
         self.schemes = {}
         self.last_char = ''
         self.compose_page = None
+        self._shift_tap = None
         self._render_pending = False
 
         vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -230,6 +258,7 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         page = TermPage(self, self.cfg)
         term = page.term
         term.connect('key-press-event', self._on_key, page)
+        term.connect('key-release-event', self._on_key_release, page)
         term.connect('button-press-event', self._on_button)
         term.connect('child-exited', self._on_child_exited, page)
         term.connect('window-title-changed', self._on_title, page)
@@ -309,25 +338,48 @@ class ZhTermWindow(Gtk.ApplicationWindow):
             self._commit_pending(page, raw=(mode == 'off'))
         if mode != 'off':
             self._ensure_scheme(mode)
+            self.last_scheme = mode
         self.mode = mode
-        label = mode_label(mode)
-        self.mode_label.set_text(label)
-        ctx = self.mode_label.get_style_context()
-        if mode == 'off':
-            ctx.remove_class('zh-on')
-        else:
-            ctx.add_class('zh-on')
-        self.mode_label.set_tooltip_text('Shift+Space 依序切換：' + ' → '.join(
-            '英' if m == 'off' else '中(%s)' % SCHEMES[m] for m in self.cfg.cycle_order))
+        self._update_mode_label()
         for i in range(self.notebook.get_n_pages()):
             self._apply_cursor_color(self.notebook.get_nth_page(i))
         self._queue_render()
 
-    def cycle(self, page=None):
+    def _update_mode_label(self):
+        self.mode_label.set_text(mode_label(self.mode, self.full_width))
+        ctx = self.mode_label.get_style_context()
+        if self.mode == 'off':
+            ctx.remove_class('zh-on')
+        else:
+            ctx.add_class('zh-on')
+        tips = []
+        if self.cfg.shift_toggle:
+            tips.append('單按 Shift：切換中／英')
+        tips.append('Shift+Space：切換全形／半形')
+        tips.append('Ctrl+Shift+Space：切換輸入法（%s）' % '→'.join(SCHEMES[m] for m in self.cfg.cycle_order))
+        self.mode_label.set_tooltip_text('\n'.join(tips))
+
+    def toggle_chinese(self, page=None):
+        """單按 Shift：切換中／英（回到上次使用的中文輸入法）"""
+        self.set_mode(self.last_scheme if self.mode == 'off' else 'off', page)
+        self.flash('切換到 ' + mode_label(self.mode, self.full_width))
+
+    def cycle_scheme(self, page=None):
+        """Ctrl+Shift+Space：依序切換注音／拼音／倉頡"""
         order = self.cfg.cycle_order
-        nxt = order[(order.index(self.mode) + 1) % len(order)] if self.mode in order else order[0]
+        current = self.mode if self.mode != 'off' else self.last_scheme
+        nxt = order[(order.index(current) + 1) % len(order)] if current in order else order[0]
         self.set_mode(nxt, page)
-        self.flash('切換到 ' + mode_label(nxt))
+        self.flash('切換到 ' + mode_label(nxt, self.full_width))
+
+    def toggle_width(self, page=None):
+        """Shift+Space：切換全形／半形"""
+        page = page or self.current_page()
+        if page is not None:
+            self._commit_pending(page)
+        self.full_width = not self.full_width
+        self._update_mode_label()
+        self.flash('全形' if self.full_width else '半形')
 
     def _apply_cursor_color(self, page):
         page.term.set_color_cursor(None if self.mode == 'off' else rgba(CURSOR_ZH))
@@ -343,52 +395,75 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         sup = bool(state & (Gdk.ModifierType.SUPER_MASK | Gdk.ModifierType.META_MASK))
         name = Gdk.keyval_name(event.keyval) or ''
 
+        # 單按 Shift（按下後沒有按其他鍵就放開）切換中／英：在 key-release 判斷
+        if name in SHIFT_KEYS:
+            self._shift_tap = event.time if not (ctrl or alt or sup) else None
+            return False
+        self._shift_tap = None
+
         if self._app_shortcut(page, name, event.keyval, ctrl, shift, alt):
             return True
 
-        if name == 'space' and shift and not (ctrl or alt or sup):
-            self.cycle(page)
+        if name == 'space' and shift and not (alt or sup):
+            if ctrl:
+                self.cycle_scheme(page)    # Ctrl+Shift+Space：切換注音／拼音／倉頡
+            else:
+                self.toggle_width(page)    # Shift+Space：切換全形／半形
             return True
+
+        uc = Gdk.keyval_to_unicode(event.keyval)
+        ch = chr(uc) if uc else ''
+        modified = ctrl or alt or sup
 
         scheme = self.scheme
         if scheme is None:
-            self._track_passthrough(event, name, ctrl or alt or sup)
+            # 英文模式：全形時把可見的英數字與符號轉成全形，其餘交給 VTE
+            if self.full_width and not modified and ' ' <= ch <= '~':
+                self._send(page, full_width_char(ch), convert=False)
+                return True
+            self._track_passthrough(ch, name, modified)
             return False
 
         if self.compose_page is not None and self.compose_page is not page:
             self._commit_pending(self.compose_page)
 
-        # Ctrl+' Ctrl+, Ctrl+. Ctrl+; → 、，。；
-        if ctrl and not (shift or alt or sup) and name in CTRL_PUNCT_KEYS:
-            self._send(page, scheme.flush() + CTRL_PUNCT[CTRL_PUNCT_KEYS[name]])
-            return True
+        # ` 開頭的特殊輸入（全形符號、Unicode、Big5）
+        if self.special.active:
+            return self._special_key(page, ch, name, modified)
+
+        # Ctrl + 符號 → 全形符號（例如 Ctrl+, → ，；終端機控制鍵除外）
+        if ctrl and not (alt or sup):
+            sym = ctrl_symbol(ch)
+            if sym:
+                self._send(page, scheme.flush() + sym, convert=False)
+                return True
 
         # 數字鍵盤一律輸出數字（不受 NumLock 影響）
-        if self.cfg.numpad_digits and name in NUMPAD and not (ctrl or alt or sup):
+        if self.cfg.numpad_digits and name in NUMPAD and not modified:
             self._send(page, scheme.flush() + NUMPAD[name])
             return True
 
         # 其他 Ctrl / Alt 組合鍵：先送出組字內容，再交給 shell
-        if ctrl or alt or sup:
+        if modified:
             if scheme.is_composing():
                 self._send(page, scheme.flush())
             self.last_char = ''
             return False
 
-        if name in SPECIAL_KEYS:
+        if name in SPECIAL_KEYS or name in ('Tab', 'ISO_Left_Tab'):
             if not scheme.is_composing():
                 self.last_char = ''
                 return False
-            return self._apply(page, scheme.handle(('key', SPECIAL_KEYS[name])))
+            return self._apply(page, scheme.handle(('key', SPECIAL_KEYS.get(name, 'Tab'))))
 
-        if name in ('Tab', 'ISO_Left_Tab'):
-            if scheme.is_composing():
-                self._send(page, scheme.flush())
-            return False
-
-        uc = Gdk.keyval_to_unicode(event.keyval)
-        if uc:
-            ch = chr(uc)
+        if ch:
+            if ch == '`' and not scheme.has_window():
+                if scheme.is_composing():
+                    self._send(page, scheme.flush())
+                self.special.start()
+                self.compose_page = page
+                self._queue_render()
+                return True
             if ' ' <= ch <= '~':
                 return self._apply(page, scheme.handle(('char', ch, self.last_char)))
             if scheme.is_composing():
@@ -396,28 +471,55 @@ class ZhTermWindow(Gtk.ApplicationWindow):
             self.last_char = ch
         return False
 
-    def _track_passthrough(self, event, name, modified):
-        uc = Gdk.keyval_to_unicode(event.keyval)
-        if uc and not modified and chr(uc) >= ' ':
-            self.last_char = chr(uc)
+    def _on_key_release(self, term, event, page):
+        name = Gdk.keyval_name(event.keyval) or ''
+        if name in SHIFT_KEYS and self._shift_tap is not None:
+            elapsed = (event.time - self._shift_tap) & 0xffffffff
+            self._shift_tap = None
+            if self.cfg.shift_toggle and elapsed <= SHIFT_TAP_MS:
+                self.toggle_chinese(page)
+        return False
+
+    def _special_key(self, page, ch, name, modified):
+        sp = self.special
+        if name in ('Escape', 'BackSpace', 'Return', 'KP_Enter'):
+            res = sp.handle(('key', SPECIAL_KEYS[name]))
+        elif ch and ' ' <= ch <= '~' and not modified:
+            res = sp.handle(('char', ch))
+        else:
+            sp.cancel()
+            self.compose_page = None
+            self._queue_render()
+            return False
+        if res.get('bell'):
+            self.flash(res['bell'])
+        if res.get('commit'):
+            self._send(page, res['commit'], convert=False)
+        self.compose_page = page if sp.active else None
+        self._queue_render()
+        return True
+
+    def _track_passthrough(self, ch, name, modified):
+        if ch and not modified and ch >= ' ':
+            self.last_char = ch
         elif name in SPECIAL_KEYS or modified:
             self.last_char = ''
 
     def _apply(self, page, res):
         if res.get('bell'):
             self.flash(res['bell'])
-        if res.get('passthrough'):
-            return False
         if res.get('commit'):
             self._send(page, res['commit'])
         else:
             self.compose_page = page if self.scheme and self.scheme.is_composing() else None
             self._queue_render()
-        return True
+        return not res.get('passthrough')
 
-    def _send(self, page, text):
-        """送文字給 shell"""
+    def _send(self, page, text, convert=True):
+        """送文字給 shell；全形模式下把英數字與符號轉成全形"""
         if text:
+            if convert and self.full_width:
+                text = full_width_text(text)
             data = text.encode('utf-8')
             term = page.term
             try:
@@ -428,12 +530,16 @@ class ZhTermWindow(Gtk.ApplicationWindow):
             adj.set_value(adj.get_upper() - adj.get_page_size())
             self.last_char = text[-1]
         scheme = self.scheme
-        self.compose_page = page if scheme is not None and scheme.is_composing() else None
+        composing = (scheme is not None and scheme.is_composing()) or self.special.active
+        self.compose_page = page if composing else None
         self._queue_render()
 
     def _commit_pending(self, page, raw=False):
+        if self.special.active:
+            self.special.cancel()
         scheme = self.scheme
         if scheme is None or not scheme.is_composing():
+            self._queue_render()
             return
         text = scheme.flush_raw() if raw and hasattr(scheme, 'flush_raw') else scheme.flush()
         self._send(page, text)
@@ -441,6 +547,7 @@ class ZhTermWindow(Gtk.ApplicationWindow):
     def _discard_composition(self):
         if self.scheme is not None:
             self.scheme.reset()
+        self.special.cancel()
         self.compose_page = None
         self._queue_render()
 
@@ -513,6 +620,7 @@ class ZhTermWindow(Gtk.ApplicationWindow):
     # 右鍵選單
     # ------------------------------------------------------------------
     def _on_button(self, term, event):
+        self._shift_tap = None   # Shift+點選（延伸選取）不算單按 Shift
         if event.button == 3:
             self._popup_menu(event)
             return True
@@ -534,6 +642,7 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         for m in ['zhuyin', 'pinyin', 'cangjie', 'off']:
             label = ('● ' if m == self.mode else '　 ') + ('英' if m == 'off' else '中（%s）' % SCHEMES[m])
             item(label, lambda m=m: self.set_mode(m, page))
+        item(('● ' if self.full_width else '　 ') + '全形（Shift+Space）', lambda: self.toggle_width(page))
         menu.append(Gtk.SeparatorMenuItem())
         item('新分頁（Ctrl+Shift+T）', lambda: self.add_tab(cwd=self._cwd_of(page)))
         item('新視窗（Ctrl+Shift+N）', lambda: self.app.new_window(cwd=self._cwd_of(page)))
@@ -572,6 +681,9 @@ class ZhTermWindow(Gtk.ApplicationWindow):
                 p.hide_ime()
         scheme = self.scheme
         page = self.compose_page
+        if page is not None and self.special.active:
+            page.show_ime(self.special.buf, None)
+            return False
         if scheme is None or page is None or not scheme.is_composing():
             if page is not None:
                 page.hide_ime()

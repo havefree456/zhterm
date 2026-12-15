@@ -95,16 +95,22 @@ class CangjieScheme(object):
         if name == 'Escape':
             self.reset()
             return {}
+        if name == 'Tab':
+            return {'commit': self.flush(), 'passthrough': True}
         if self.cand:
-            if name == 'Left':
+            # 直式候選窗：↑↓ 移動反白，←→ 與 PageUp/PageDown 換頁
+            if name == 'Up':
                 self.cand.move(-1)
-            elif name == 'Right':
+            elif name == 'Down':
                 self.cand.move(1)
-            elif name in ('Up', 'PageUp'):
+            elif name in ('Left', 'PageUp'):
                 self.cand.prev_page()
-            elif name in ('Down', 'PageDown'):
+            elif name in ('Right', 'PageDown'):
                 self.cand.next_page()
         return {}
+
+    def has_window(self):
+        return self.cand is not None and len(self.cand) > 0
 
     def _lookup(self):
         code = self.code

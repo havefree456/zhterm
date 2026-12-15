@@ -126,6 +126,135 @@ class ZhuyinTest(unittest.TestCase):
         self.assertEqual(s.view()['preedit'], third)
 
 
+class MicrosoftBehaviourTest(unittest.TestCase):
+    """比照微軟注音的操作"""
+
+    def test_escape_clears_everything(self):
+        s = make('zhuyin')
+        type_keys(s, '5j/ jp6su')
+        self.assertTrue(s.is_composing())
+        type_keys(s, '{Escape}')
+        self.assertFalse(s.is_composing())
+
+    def test_candidate_window_keys(self):
+        s = make('zhuyin')
+        type_keys(s, '5j/ {Down}')
+        v = s.view()['candidates']
+        self.assertEqual(v['highlight'], 0)
+        type_keys(s, '{Down}{Down}')
+        self.assertEqual(s.view()['candidates']['highlight'], 2)
+        type_keys(s, '{Up}')
+        self.assertEqual(s.view()['candidates']['highlight'], 1)
+        second = v['items'][1]
+        type_keys(s, '{Enter}')
+        self.assertIsNone(s.view()['candidates'])
+        self.assertEqual(type_keys(s, '{Enter}'), second)
+
+    def test_space_pages_and_last_candidate_is_reading(self):
+        s = make('zhuyin')
+        type_keys(s, '5j/  ')
+        self.assertEqual(s.view()['candidates']['page'], 0)
+        type_keys(s, ' ')
+        self.assertEqual(s.view()['candidates']['page'], 1)
+        self.assertEqual(s.cand.items[-1]['text'], 'ㄓㄨㄥ')
+        s.cand.index = len(s.cand.items) - 1
+        self.assertEqual(type_keys(s, '{Enter}{Enter}'), 'ㄓㄨㄥ')
+
+    def test_up_cycles_without_window(self):
+        s = make('zhuyin')
+        type_keys(s, '5j/ ')
+        items = [i['text'] for i in s._candidate_items()]
+        type_keys(s, '{Up}')
+        self.assertIsNone(s.view()['candidates'])
+        self.assertEqual(s.view()['preedit'], items[1])
+        type_keys(s, '{Up}')
+        self.assertEqual(s.view()['preedit'], items[2])
+        self.assertEqual(type_keys(s, '{Enter}'), items[2])
+        # 送出後才學習最後選定的字
+        type_keys(s, '5j/ ')
+        self.assertEqual(s.view()['preedit'], items[2])
+        type_keys(s, '{Escape}')
+
+    def test_candidates_follow_cursor_and_cursor_advances(self):
+        s = make('zhuyin')
+        type_keys(s, '5j/ jp6{Home}{Down}')
+        items = s.cand.items
+        self.assertEqual((items[0]['start'], items[0]['end']), (0, 2))
+        self.assertEqual(items[0]['text'], '中文')
+        idx = [i for i, it in enumerate(items) if it['text'] == '終' and it['end'] == 1][0]
+        s.cand.index = idx
+        type_keys(s, '{Enter}')
+        self.assertEqual(s.cursor, 1)
+        self.assertEqual(s.view()['preedit'], '終文')
+
+    def test_tab_expands_table(self):
+        s = make('zhuyin')
+        type_keys(s, '5j/ {Down}{Tab}')
+        v = s.view()['candidates']
+        self.assertTrue(v['expanded'])
+        self.assertGreater(len(v['rows']), 1)
+        type_keys(s, '{Down}')
+        self.assertEqual(s.cand.index, s.cand.page_size)
+
+    def test_associated_phrases(self):
+        opts = default_options()
+        opts['associated'] = True
+        s = ENGINE.create('zhuyin', UserModel(), opts)
+        type_keys(s, 'cl3{Down}')
+        idx = [i for i, it in enumerate(s.cand.items) if it['text'] == '好'][0]
+        s.cand.index = idx
+        type_keys(s, '{Enter}')
+        v = s.view()['candidates']
+        self.assertEqual(v['kind'], 'assoc')
+        first = s.assoc.items[0]
+        type_keys(s, '!')   # Shift+1
+        self.assertIsNone(s.view()['candidates'])
+        self.assertEqual(s.view()['preedit'], first['phrase'])
+        self.assertEqual(type_keys(s, '{Enter}'), first['phrase'])
+
+    def test_associated_off_by_default(self):
+        s = make('zhuyin')
+        type_keys(s, 'cl3{Down}{Enter}')
+        self.assertIsNone(s.view()['candidates'])
+
+    def test_special_input(self):
+        from zhterm.ime.special import SpecialInput
+        sp = SpecialInput()
+
+        def run(keys):
+            sp.start()
+            out = ''
+            for m in re.finditer(r'\{(\w+)\}|(.)', keys, re.S):
+                r = sp.handle(('key', m.group(1)) if m.group(1) else ('char', m.group(2)))
+                out += r.get('commit', '')
+                if r.get('bell'):
+                    out += '<bell>'
+            return out, sp.active
+
+        self.assertEqual(run(','), ('，', False))
+        self.assertEqual(run('?'), ('？', False))
+        self.assertEqual(run('U4e00 '), ('一', False))
+        self.assertEqual(run('u1F600 '), ('😀', False))
+        self.assertEqual(run('BA440'), ('一', False))
+        self.assertEqual(run('ba44'), ('', True))
+        sp.cancel()
+        self.assertEqual(run('U4e01{Backspace}0{Enter}'), ('一', False))
+        self.assertEqual(run('{Escape}'), ('', False))
+
+    def test_full_width_and_ctrl_symbols(self):
+        from zhterm.ime.punctuation import full_width_text, ctrl_symbol
+        self.assertEqual(full_width_text('ab 1!'), 'ａｂ　１！')
+        self.assertEqual(ctrl_symbol(','), '，')
+        self.assertEqual(ctrl_symbol('.'), '。')
+        self.assertEqual(ctrl_symbol("'"), '、')
+        self.assertEqual(ctrl_symbol(';'), '；')
+        self.assertEqual(ctrl_symbol('?'), '？')
+        self.assertEqual(ctrl_symbol(':'), '：')
+        self.assertEqual(ctrl_symbol('!'), '！')
+        for ch in '[]\\/_@^`=+-a1':
+            self.assertIsNone(ctrl_symbol(ch), ch)
+
+
 class PinyinTest(unittest.TestCase):
     def test_basic(self):
         s = make('pinyin')
@@ -196,18 +325,23 @@ class ConfigTest(unittest.TestCase):
         from zhterm.config import Config, UserDictStore
         d = tempfile.mkdtemp()
         cfg = Config(os.path.join(d, 'none.conf'))
-        self.assertEqual(cfg.cycle_order, ['zhuyin', 'pinyin', 'cangjie', 'off'])
+        self.assertEqual(cfg.cycle_order, ['zhuyin', 'pinyin', 'cangjie'])
         self.assertEqual(cfg.background, '#1e1e1e')
         self.assertEqual(cfg.startup_mode, 'off')
+        self.assertTrue(cfg.shift_toggle)
+        self.assertFalse(cfg.associated)
         path = os.path.join(d, 'zhterm.conf')
         with io.open(path, 'w', encoding='utf-8') as f:
             f.write(u'# 註解\n[terminal]\nbackground = #000000\nfont = Noto Sans Mono CJK TC 14\n'
-                    u'[ime]\ncycle_order = zhuyin, off\nstartup_mode = pinyin\ncandidates_per_page = 99\n'
-                    u'numpad_digits = false\n')
+                    u'[ime]\ncycle_order = cangjie, off, zhuyin\nstartup_mode = pinyin\ncandidates_per_page = 99\n'
+                    u'numpad_digits = false\nshift_toggle = false\nassociated_phrases = true\n')
         cfg = Config(path)
         self.assertEqual(cfg.background, '#000000')
         self.assertEqual(cfg.font, 'Noto Sans Mono CJK TC 14')
-        self.assertEqual(cfg.cycle_order, ['zhuyin', 'off'])
+        self.assertEqual(cfg.cycle_order, ['cangjie', 'zhuyin'])   # 舊設定中的 off 會被略過
+        self.assertFalse(cfg.shift_toggle)
+        self.assertTrue(cfg.associated)
+        self.assertTrue(cfg.ime_options()['associated'])
         self.assertEqual(cfg.startup_mode, 'pinyin')
         self.assertEqual(cfg.page_size, 9)
         self.assertFalse(cfg.numpad_digits)

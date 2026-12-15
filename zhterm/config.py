@@ -26,8 +26,12 @@ foreground = #d4d4d4
 [ime]
 # 啟動時的輸入模式：off（英）、zhuyin、pinyin、cangjie
 startup_mode = off
-# Shift+Space 依序切換的順序，off 代表英文
-cycle_order = zhuyin, pinyin, cangjie, off
+# 單按 Shift 切換中／英（比照微軟注音）
+shift_toggle = true
+# Ctrl+Shift+Space 切換輸入法的順序（第一個為預設的中文輸入法）
+cycle_order = zhuyin, pinyin, cangjie
+# 注音選字後顯示關聯詞（Shift+數字選取）
+associated_phrases = false
 # 中文模式下使用全形標點
 full_width_punctuation = true
 # 每頁候選字數（3–9）
@@ -76,9 +80,11 @@ class Config(object):
         self.startup_mode = mode if mode in SCHEME_IDS else 'off'
         order = []
         for x in (i.get('cycle_order') or '').replace(',', ' ').split():
-            if (x == 'off' or x in SCHEME_IDS) and x not in order:
+            if x in SCHEME_IDS and x not in order:   # 舊設定中的 off 直接略過
                 order.append(x)
-        self.cycle_order = order or ['zhuyin', 'pinyin', 'cangjie', 'off']
+        self.cycle_order = order or ['zhuyin', 'pinyin', 'cangjie']
+        self.shift_toggle = _bool(i, 'shift_toggle', True)
+        self.associated = _bool(i, 'associated_phrases', False)
         self.full_width = _bool(i, 'full_width_punctuation', True)
         self.page_size = _int(i.get('candidates_per_page'), 9, 3, 9)
         self.learning = _bool(i, 'learning', True)
@@ -86,7 +92,8 @@ class Config(object):
         self.numpad_digits = _bool(i, 'numpad_digits', True)
 
     def ime_options(self):
-        return {'page_size': self.page_size, 'full_width': self.full_width, 'max_syllables': self.max_syllables}
+        return {'page_size': self.page_size, 'full_width': self.full_width,
+                'max_syllables': self.max_syllables, 'associated': self.associated}
 
 
 def _int(value, default, lo, hi):

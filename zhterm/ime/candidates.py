@@ -1,12 +1,16 @@
 # -*- coding: utf-8 -*-
-"""分頁候選字清單"""
+"""分頁候選字清單（直式候選窗；可展開成表格檢視，與微軟注音相同）"""
+
+EXPANDED_ROWS = 5
 
 
 class CandidateList(object):
-    def __init__(self, items, page_size):
+    def __init__(self, items, page_size, kind='normal'):
         self.items = list(items)
         self.page_size = max(1, int(page_size))
         self.index = 0
+        self.expanded = False   # 表格檢視：一次顯示多頁，每頁一列
+        self.kind = kind        # normal：轉換候選字；assoc：關聯詞
 
     def __len__(self):
         return len(self.items)
@@ -43,6 +47,12 @@ class CandidateList(object):
         if n:
             self.index = (self.index + delta) % n
 
+    def move_row(self, delta):
+        """表格檢視中上下移動一列（一頁）"""
+        n = len(self.items)
+        if n:
+            self.index = min(n - 1, max(0, self.index + delta * self.page_size))
+
     def next_page(self):
         pc = self.page_count
         if pc > 1:
@@ -54,12 +64,21 @@ class CandidateList(object):
             self.index = ((self.page - 1) % pc) * self.page_size
 
     def view(self):
-        return {
+        v = {
             'items': [i['text'] for i in self.page_items()],
             'highlight': self.highlight,
             'page': self.page,
             'page_count': self.page_count,
+            'expanded': self.expanded,
+            'kind': self.kind,
         }
+        if self.expanded:
+            rows = []
+            for p in range(self.page, min(self.page_count, self.page + EXPANDED_ROWS)):
+                s = p * self.page_size
+                rows.append([i['text'] for i in self.items[s:s + self.page_size]])
+            v['rows'] = rows
+        return v
 
 
 def last_char_of(s):

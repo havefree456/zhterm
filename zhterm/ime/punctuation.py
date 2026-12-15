@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""全形標點對照。
+"""全形標點與全形字元對照。
 
-注音模式下 , . / ; - 等鍵是注音符號，所以標點改用 Shift 組合（與小麥注音、微軟注音相同）。
-另外 Ctrl+' Ctrl+, Ctrl+. Ctrl+; 在所有輸入法都輸出 、，。；（由終端機程式處理）。
+注音模式下 , . / ; - 等鍵是注音符號，所以標點改用 Shift 組合（與微軟注音相同）。
+Ctrl + 符號、` + 符號鍵會輸出對應的全形符號（微軟注音的行為）。
 """
 
 ZHUYIN = {
@@ -15,8 +15,45 @@ LETTER_BASED = {
     '[': '「', ']': '」', '{': '『', '}': '』', '(': '（', ')': '）', '<': '《', '>': '》', '~': '～',
 }
 
-# Ctrl + 按鍵 → 中文標點（三種輸入法通用）
+# Ctrl + 符號、` + 符號 → 全形符號；未列出的符號使用一般全形字元（U+FF01–FF5E）
+SYMBOL_OVERRIDES = {
+    "'": '、', ',': '，', '.': '。', ';': '；',
+    '[': '「', ']': '」', '{': '『', '}': '』', '<': '《', '>': '》',
+}
+
+# 終端機中有特殊意義的 Ctrl 組合，不轉成全形符號：
+#   Ctrl+[ = Esc、Ctrl+\ = SIGQUIT、Ctrl+] 、Ctrl+/ Ctrl+_ = 復原、Ctrl+@ = NUL、Ctrl+^、Ctrl+` 、
+#   Ctrl+= Ctrl++ Ctrl+- 為字型縮放
+CTRL_EXCLUDED = set('[]\\/_@^`~=+-')
+
+# 相容舊名稱：Ctrl+' Ctrl+, Ctrl+. Ctrl+; → 、，。；
 CTRL_PUNCT = {"'": '、', ',': '，', '.': '。', ';': '；'}
+
+
+def full_width_char(ch):
+    """一般全形轉換（全形模式用）：! – ~ → ！ – ～，空白 → 全形空白"""
+    if ch == ' ':
+        return '　'
+    o = ord(ch)
+    if 0x21 <= o <= 0x7e:
+        return chr(o + 0xfee0)
+    return ch
+
+
+def full_width_text(text):
+    return ''.join(full_width_char(c) for c in text)
+
+
+def symbol_full_width(ch):
+    """Ctrl + 符號、` + 符號 對應的全形符號"""
+    return SYMBOL_OVERRIDES.get(ch) or full_width_char(ch)
+
+
+def ctrl_symbol(ch):
+    """Ctrl + 符號鍵 → 全形符號；字母、數字與終端機控制鍵回傳 None"""
+    if len(ch) != 1 or ch.isalnum() or ch in CTRL_EXCLUDED or not (0x21 <= ord(ch) <= 0x7e):
+        return None
+    return symbol_full_width(ch)
 
 
 class Punctuator(object):
