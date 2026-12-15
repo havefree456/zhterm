@@ -1,0 +1,3 @@
+#!/bin/sh
+# zhterm：內建中文輸入法的終端機（由 make install 產生）
+exec "@PYTHON@" "@PKGDIR@/zhterm-run.py" "$@"

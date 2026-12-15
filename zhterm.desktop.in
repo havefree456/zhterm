@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=zhterm
+Name[zh_TW]=中文終端機
+GenericName=Terminal
+GenericName[zh_TW]=終端機
+Comment=Terminal with built-in Chinese input (Zhuyin / Pinyin / Cangjie)
+Comment[zh_TW]=內建注音、拼音、倉頡輸入法的終端機
+Exec=@BINDIR@/zhterm
+Icon=utilities-terminal
+Terminal=false
+Categories=System;TerminalEmulator;
+StartupNotify=true
+StartupWMClass=zhterm

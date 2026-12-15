@@ -1,0 +1,250 @@
+# -*- coding: utf-8 -*-
+"""拼音輸入（無聲調，輸出繁體），支援整句轉換、分段選字、聲母簡拼（例如 zgr → 中國人）
+
+  a–z    拼音（ü 可用 v 代替，例如 lv、nve）
+  '      音節分隔（例如 xi'an）
+  空白鍵  選擇反白的候選字
+  1–9    選擇候選字
+  - =    上一頁／下一頁
+  Enter  直接送出英文字母
+"""
+
+from .dictionary import walk, apply_preference
+from .candidates import CandidateList, last_char_of
+from .punctuation import Punctuator
+
+MAX_SPAN = 8
+MAX_COMBOS = 3000
+MAX_ITEMS = 600
+DIGITS = '123456789'
+LOWER = 'abcdefghijklmnopqrstuvwxyz'
+
+
+class PinyinScheme(object):
+    id = 'pinyin'
+
+    def __init__(self, dic, table, user, options):
+        self.dict = dic
+        self.table = table
+        self.user = user
+        self.options = options
+        self.punct = Punctuator('letters')
+        self.reset()
+
+    def reset(self):
+        self.raw = ''
+        self.parts = []     # [(text, raw)]
+        self.segs = []
+        self.cand = None
+        self._cache = {}
+
+    def is_composing(self):
+        return bool(self.raw) or bool(self.parts)
+
+    def handle(self, inp):
+        if inp[0] == 'char':
+            return self._char(inp[1], inp[2] if len(inp) > 2 else '')
+        return self._key(inp[1])
+
+    # ------------------------------------------------------------------
+    def _char(self, ch, last_char):
+        if len(ch) == 1 and ch in LOWER:
+            self.raw += ch
+            self._refresh()
+            return {}
+
+        if self.is_composing():
+            if ch == "'":
+                if not self.raw.endswith("'"):
+                    self.raw += "'"
+                self._refresh()
+                return {}
+            if len(ch) == 1 and ch in DIGITS:
+                item = self.cand.pick(int(ch) - 1) if self.cand else None
+                return self._select(item) if item else {}
+            if ch == ' ':
+                item = self.cand.current() if self.cand else None
+                return self._select(item) if item else {'commit': self.flush()}
+            if ch == '-':
+                if self.cand:
+                    self.cand.prev_page()
+                return {}
+            if ch == '=':
+                if self.cand:
+                    self.cand.next_page()
+                return {}
+            if ch == '0':
+                return {}
+            pre = self.flush()
+            punct = self.punct.convert(ch, last_char_of(pre)) if self.options['full_width'] else None
+            return {'commit': pre + (punct or ch)}
+
+        punct = self.punct.convert(ch, last_char) if self.options['full_width'] else None
+        return {'commit': punct or ch}
+
+    def _key(self, name):
+        if not self.is_composing():
+            return {'passthrough': True}
+        if name == 'Backspace':
+            if self.raw:
+                self.raw = self.raw[:-1]
+            if not self.raw and self.parts:
+                self.raw = self.parts.pop()[1]
+            if not self.raw and not self.parts:
+                self.reset()
+            else:
+                self._refresh()
+            return {}
+        if name == 'Enter':
+            return {'commit': self.flush_raw()}
+        if name == 'Escape':
+            self.reset()
+            return {}
+        if self.cand:
+            if name == 'Left':
+                self.cand.move(-1)
+            elif name == 'Right':
+                self.cand.move(1)
+            elif name in ('Up', 'PageUp'):
+                self.cand.prev_page()
+            elif name in ('Down', 'PageDown'):
+                self.cand.next_page()
+        return {}
+
+    # ------------------------------------------------------------------
+    def _refresh(self):
+        self._cache = {}
+        self.segs = self.table.segment(self.raw)
+        self.cand = CandidateList(self._build_candidates(), self.options['page_size']) if self.segs else None
+
+    def _pref_key(self, i, j):
+        segs = self.segs[i:j]
+        if any(s.kind != 'full' for s in segs):
+            return None
+        return 'pinyin:' + "'".join(s.text for s in segs)
+
+    def _span_entries(self, i, j):
+        """第 i 到 j 個音節所有可能的詞（分數高到低）"""
+        ck = (i, j)
+        if ck in self._cache:
+            return self._cache[ck]
+        segs = self.segs[i:j]
+        result = ()
+        if any(s.kind == 'raw' for s in segs):
+            if j - i == 1:
+                result = ((segs[0].text, -100.0),)
+        else:
+            merged = {}
+
+            def add_all(entries):
+                for text, score in entries:
+                    old = merged.get(text)
+                    if old is None or score > old:
+                        merged[text] = score
+
+            combos = 1
+            for s in segs:
+                combos *= len(s.options)
+            if combos <= MAX_COMBOS:
+                # 組合數少：直接列舉所有注音組合查表
+                def rec(k, key):
+                    if k == len(segs):
+                        add_all(self.dict.get_toneless(key))
+                        return
+                    for o in segs[k].options:
+                        rec(k + 1, o if k == 0 else key + '-' + o)
+                rec(0, '')
+            else:
+                # 組合數多（簡拼）：依第一個音節取出候選詞，再逐一比對其餘音節
+                sets = [set(s.options) for s in segs]
+                n = len(segs)
+                for first in segs[0].options:
+                    for tk in self.dict.get_toneless_by_first(first):
+                        if tk.count('-') != n - 1:
+                            continue
+                        syls = tk.split('-')
+                        if all(syls[k] in sets[k] for k in range(1, n)):
+                            add_all(self.dict.get_toneless(tk))
+            result = tuple(sorted(merged.items(), key=lambda e: -e[1]))
+            pk = self._pref_key(i, j)
+            if pk:
+                result = apply_preference(result, self.user.preferred(pk))
+        self._cache[ck] = result
+        return result
+
+    def _lookup_top(self, i, j):
+        lst = self._span_entries(i, j)
+        if not lst:
+            return None
+        # 學過的詞會被排在最前面；以最高分參與整句計算
+        best = max(e[1] for e in lst)
+        return lst[0] if lst[0][1] == best else (lst[0][0], best)
+
+    def _sentence(self, n):
+        segs = walk(n, self._lookup_top, MAX_SPAN)
+        return ''.join(t for (_s, _e, t) in segs) if segs else None
+
+    def _build_candidates(self):
+        n = len(self.segs)
+        items = []
+        seen = set()
+
+        def add(text, count):
+            k = (count, text)
+            if k in seen:
+                return
+            seen.add(k)
+            items.append({'text': text, 'count': count})
+
+        if n >= 2:
+            s = self._sentence(n)
+            if s:
+                add(s, n)
+        length = min(n, MAX_SPAN)
+        while length >= 1 and len(items) < MAX_ITEMS:
+            for text, _score in self._span_entries(0, length):
+                add(text, length)
+                if len(items) >= MAX_ITEMS:
+                    break
+            length -= 1
+        return items
+
+    def _select(self, item):
+        end = self.segs[item['count'] - 1].end
+        while end < len(self.raw) and self.raw[end] == "'":
+            end += 1
+        pk = self._pref_key(0, item['count']) if item['count'] <= MAX_SPAN else None
+        if pk:
+            self.user.pick(pk, item['text'])
+        self.parts.append((item['text'], self.raw[:end]))
+        self.raw = self.raw[end:]
+        if not self.raw:
+            out = ''.join(t for (t, _r) in self.parts)
+            self.reset()
+            return {'commit': out}
+        self._refresh()
+        return {}
+
+    def flush(self):
+        """送出整句轉換結果"""
+        out = ''.join(t for (t, _r) in self.parts)
+        if self.segs:
+            out += self._sentence(len(self.segs)) or self.raw
+        self.reset()
+        return out
+
+    def flush_raw(self):
+        """送出已選的中文 + 尚未轉換的英文字母"""
+        out = ''.join(t for (t, _r) in self.parts) + self.raw
+        self.reset()
+        return out
+
+    def view(self):
+        pre = ''.join(t for (t, _r) in self.parts) + "'".join(s.text for s in self.segs)
+        if self.raw.endswith("'"):
+            pre += "'"
+        return {
+            'preedit': pre,
+            'caret': None,
+            'candidates': self.cand.view() if self.cand is not None and len(self.cand) else None,
+        }
