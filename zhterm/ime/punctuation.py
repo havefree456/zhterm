@@ -21,10 +21,10 @@ SYMBOL_OVERRIDES = {
     '[': '「', ']': '」', '{': '『', '}': '』', '<': '《', '>': '》',
 }
 
-# 終端機中有特殊意義的 Ctrl 組合，不轉成全形符號：
-#   Ctrl+[ = Esc、Ctrl+\ = SIGQUIT、Ctrl+] 、Ctrl+/ Ctrl+_ = 復原、Ctrl+@ = NUL、Ctrl+^、Ctrl+` 、
-#   Ctrl+= Ctrl++ Ctrl+- 為字型縮放
-CTRL_EXCLUDED = set('[]\\/_@^`~=+-')
+# 終端機中會送出控制碼的 Ctrl 組合，不轉成全形符號，照常交給程式：
+#   Ctrl+[ Ctrl+{ = Esc、Ctrl+\ Ctrl+| = SIGQUIT、Ctrl+] Ctrl+} 、Ctrl+/ Ctrl+_ Ctrl+- = 復原、
+#   Ctrl+@ = NUL、Ctrl+^ Ctrl+~、Ctrl+`；Ctrl+= Ctrl++ 為字型縮放
+CTRL_EXCLUDED = set('[]{}\\|/_@^`~=+-')
 
 # 相容舊名稱：Ctrl+' Ctrl+, Ctrl+. Ctrl+; → 、，。；
 CTRL_PUNCT = {"'": '、', ',': '，', '.': '。', ';': '；'}

@@ -27,19 +27,19 @@ RHEL 8 GNOME 桌面環境預設就有以下元件（gnome-terminal 也是用同�
 
 ## 安裝
 
-從 [Releases](https://github.com/havefree456/zhterm/releases) 下載 `zhterm-1.1.0.zip`，
+從 [Releases](https://github.com/havefree456/zhterm/releases) 下載 `zhterm-1.1.1.zip`，
 複製到 RHEL 機器上解壓：
 
 ```bash
-unzip zhterm-1.1.0.zip
+unzip zhterm-1.1.1.zip
 # 沒有 unzip 指令時，可用系統內建的 Python 解壓：
-# /usr/libexec/platform-python -m zipfile -e zhterm-1.1.0.zip .
+# /usr/libexec/platform-python -m zipfile -e zhterm-1.1.1.zip .
 ```
 
 然後：
 
 ```bash
-cd zhterm-1.1.0
+cd zhterm-1.1.1
 make check                      # 檢查執行環境並執行測試
 
 sudo make install               # 安裝到 /usr/local（所有使用者可用）
@@ -71,6 +71,9 @@ sudo make uninstall             # 或 make uninstall PREFIX=~/.local
 中文模式時游標會變成橘色，右下角顯示「中·注音」等目前模式；全形時會加上「全形」。
 全形模式下英數字與符號會輸出全形字元（例如 `ab1` → ａｂ１）。
 
+**中文模式只輸入中文**：不論 Caps Lock 有沒有開、有沒有按 `Shift`，字母鍵一律當成注音／拼音／倉頡的按鍵，
+不會打出英文字母。要打英文請先單按 `Shift` 切換成英文。
+
 ## 符號輸入（三種輸入法通用，比照微軟注音）
 
 | 按鍵 | 輸出 |
@@ -89,9 +92,9 @@ sudo make uninstall             # 或 make uninstall PREFIX=~/.local
 
 組字中按下會先送出組字內容，再輸入符號。
 
-終端機裡有特殊用途的 Ctrl 組合不會被轉成符號，仍照常交給 shell：
-`Ctrl+[`（等同 Esc）、`Ctrl+\`、`Ctrl+]`、`Ctrl+/`、`Ctrl+_`、`Ctrl+@`、`Ctrl+^`、`` Ctrl+` ``，
-以及字型縮放用的 `Ctrl+=`、`Ctrl+-`。
+終端機裡會送出控制碼的 Ctrl 組合不會被轉成符號，仍照常交給程式：
+`Ctrl+[`／`Ctrl+{`（等同 Esc）、`Ctrl+\`／`Ctrl+|`、`Ctrl+]`／`Ctrl+}`、`Ctrl+/`、`Ctrl+-`／`Ctrl+_`（復原）、
+`Ctrl+@`、`Ctrl+^`、`` Ctrl+` ``、`Ctrl+~`，以及字型放大用的 `Ctrl+=`。
 
 ## 注音（比照微軟注音）
 
@@ -114,7 +117,7 @@ sudo make uninstall             # 或 make uninstall PREFIX=~/.local
 | `Enter` | 把組字內容送給 shell（再按一次 Enter 才會執行指令） |
 | `Backspace` / `Delete` | 刪除注音符號或字 |
 | `Esc` | 清除整個組字區 |
-| 大寫英文字母 | 直接輸入英文 |
+| 大寫字母（Caps Lock 或 `Shift`） | 與小寫相同，照樣當成注音鍵 |
 
 候選字是**游標後面那個字**（游標在最後時為最後一個字）；選字後游標會移到下一個字，方便連續修改。
 
@@ -148,7 +151,8 @@ sudo make uninstall             # 或 make uninstall PREFIX=~/.local
 | `1`–`9` | 選字；只選前面一段時，剩下的拼音會繼續轉換 |
 | `↑` `↓` | 移動反白 |
 | `-` `=` / `←` `→` / `PageUp` `PageDown` | 上一頁／下一頁 |
-| `Enter` | 直接送出英文字母（中英夾雜時很方便） |
+| `Enter` | 送出轉換後的中文 |
+| 組不成拼音的字母（例如以 `i` `u` `v` 開頭） | 不接受，狀態列會提示 |
 | `Esc` | 取消 |
 
 ## 倉頡
@@ -180,9 +184,24 @@ sudo make uninstall             # 或 make uninstall PREFIX=~/.local
 | `Ctrl+Shift+T` | 新分頁 |
 | `Ctrl+Shift+W` | 關閉分頁 |
 | `Ctrl+Shift+N` | 新視窗 |
-| `Ctrl+PageUp` / `Ctrl+PageDown` | 切換分頁 |
-| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | 放大／縮小／還原字型 |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | 切換分頁（有兩個以上分頁時） |
+| `Ctrl+=` / `Ctrl+0` | 放大／還原字型 |
+| `Ctrl+數字鍵盤+` / `Ctrl+數字鍵盤-`、`Ctrl+滑鼠滾輪` | 放大／縮小字型 |
 | 滑鼠右鍵 | 複製、貼上、選擇輸入法、全形、新分頁 |
+
+### 其他快捷鍵照常交給程式
+
+除了上面的輸入法切換鍵、中文模式的符號鍵，以及這個表格中的終端機快速鍵，其他按鍵組合都原樣交給終端機裡的程式
+（shell、vim、AI 助理等命令列工具），與 RHEL 的 GNOME Terminal 送出的內容相同。
+終端機快速鍵只使用「程式本來就分不出差別」的組合：例如 `Ctrl+Shift+C` 與 `Ctrl+C` 送給程式的內容相同、
+`Ctrl+=` 送出的就是 `=`，所以不會讓程式少收到任何快捷鍵。
+
+- `Ctrl+-`／`Ctrl+_`（復原）、`Ctrl+PageUp`／`Ctrl+PageDown` 交給程式（舊版用來縮小字型、切換分頁）。
+- GTK／ibus 的 `Ctrl+Shift+U`（Unicode 輸入）、`Ctrl+Shift+E`（表情符號）會吃掉之後的按鍵，讓程式收不到快捷鍵，
+  zhterm 預設關閉這個功能（設定 `system_input_method`）。
+- `Shift+PageUp`／`Shift+PageDown`／`Shift+Home`／`Shift+End`：一般畫面用來捲動；全螢幕程式（vim、less 等）中交給程式。
+- 終端機（VTE，與 GNOME Terminal 相同）無法分辨 `Shift+Enter`、`Ctrl+Enter` 與 `Enter`，送出的都是 Enter。
+  命令列工具要換行而不送出時，通常可以改用 `Alt+Enter` 或 `Ctrl+J`。
 
 指令列參數：
 
@@ -207,6 +226,8 @@ scrollback = 10000
 shell =
 background = #1e1e1e
 foreground = #d4d4d4
+# 使用系統（GTK／ibus）的輸入功能；預設關閉，見「其他快捷鍵照常交給程式」
+system_input_method = false
 
 [ime]
 # 啟動時的模式：off（英）、zhuyin、pinyin、cangjie
@@ -233,6 +254,8 @@ numpad_digits = true
 
 ## 與微軟注音的差異
 
+- 依一般使用經驗，微軟注音在 Caps Lock 開著或按 `Shift`+字母時會打出英文大寫；zhterm 依需求改為**中文模式只輸入中文**，
+  大寫字母照樣當成注音／拼音／倉頡的按鍵。
 - 微軟官方文件只說明 `Tab`／`→` 會展開成表格檢視，沒有說明表格中的操作；zhterm 的表格檢視中
   `↑` `↓` 一次移動一列（一頁）、`←` `→` 移動一格，可能與微軟注音略有不同。
 - 官方文件沒有說明的細節（例如組字中 `Esc`、選字後游標位置），是依微軟注音的一般使用經驗實作。
@@ -250,7 +273,7 @@ numpad_digits = true
 ```bash
 make test     # 單元測試（輸入法引擎、整句轉換、拼音切分、倉頡查詢、符號輸入）
 make run      # 不安裝，直接從原始碼執行
-make dist     # 打包成 zhterm-1.1.0.zip
+make dist     # 打包成 zhterm-1.1.1.zip
 ```
 
 ```

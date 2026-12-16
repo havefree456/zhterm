@@ -42,6 +42,9 @@ class CangjieScheme(object):
         return self._key(inp[1])
 
     def _char(self, ch, last_char):
+        # 中文模式只輸入中文：大寫字母（Caps Lock 或 Shift）一律當成小寫的倉頡碼
+        if len(ch) == 1 and 'A' <= ch <= 'Z':
+            ch = ch.lower()
         if len(ch) == 1 and ch in LOWER:
             if len(self.code.replace('*', '')) >= MAX_CODE:
                 return {'bell': '倉頡碼最多五碼'}

@@ -78,6 +78,10 @@ class ZhuyinScheme(object):
 
     # ------------------------------------------------------------------
     def _char(self, ch, last_char):
+        # 中文模式只輸入中文：大寫字母（Caps Lock 或 Shift）一律當成小寫的注音鍵
+        if len(ch) == 1 and 'A' <= ch <= 'Z':
+            ch = ch.lower()
+
         if self.assoc is not None:
             if ch in SHIFT_DIGITS:
                 item = self.assoc.pick(SHIFT_DIGITS.index(ch))

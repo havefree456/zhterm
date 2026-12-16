@@ -105,7 +105,8 @@ class ZhuyinTest(unittest.TestCase):
         self.assertFalse(s.is_composing())
         self.assertEqual(type_keys(s, 'su3cl3<'), '你好，')
         self.assertEqual(type_keys(s, '{Backspace}'), '<Backspace>')
-        self.assertEqual(type_keys(s, 'A'), 'A')
+        self.assertEqual(type_keys(s, 'A'), '')   # 大寫字母也當成注音鍵（ㄇ），不輸出英文
+        type_keys(s, '{Escape}')
 
     def test_cursor_edit(self):
         s = make('zhuyin')
@@ -251,7 +252,8 @@ class MicrosoftBehaviourTest(unittest.TestCase):
         self.assertEqual(ctrl_symbol('?'), '？')
         self.assertEqual(ctrl_symbol(':'), '：')
         self.assertEqual(ctrl_symbol('!'), '！')
-        for ch in '[]\\/_@^`=+-a1':
+        # 會送出控制碼的組合（Esc、^] ^\ ^_ 等）交給程式，不轉成符號
+        for ch in '[]{}\\|/_@^`~=+-a1':
             self.assertIsNone(ctrl_symbol(ch), ch)
 
 
@@ -273,7 +275,7 @@ class PinyinTest(unittest.TestCase):
         s = make('pinyin')
         type_keys(s, 'zhongwen')
         self.assertEqual(s.view()['candidates']['items'][0], '中文')
-        self.assertEqual(type_keys(s, '{Enter}'), 'zhongwen')
+        self.assertEqual(type_keys(s, '{Enter}'), '中文')
         type_keys(s, 'zhongwen')
         idx = [i for i, it in enumerate(s.cand.items) if it['count'] == 1 and it['text'] == '中'][0]
         s.cand.index = idx
@@ -330,13 +332,15 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(cfg.startup_mode, 'off')
         self.assertTrue(cfg.shift_toggle)
         self.assertFalse(cfg.associated)
+        self.assertFalse(cfg.system_input_method)
         path = os.path.join(d, 'zhterm.conf')
         with io.open(path, 'w', encoding='utf-8') as f:
-            f.write(u'# 註解\n[terminal]\nbackground = #000000\nfont = Noto Sans Mono CJK TC 14\n'
+            f.write(u'# 註解\n[terminal]\nbackground = #000000\nsystem_input_method = true\nfont = Noto Sans Mono CJK TC 14\n'
                     u'[ime]\ncycle_order = cangjie, off, zhuyin\nstartup_mode = pinyin\ncandidates_per_page = 99\n'
                     u'numpad_digits = false\nshift_toggle = false\nassociated_phrases = true\n')
         cfg = Config(path)
         self.assertEqual(cfg.background, '#000000')
+        self.assertTrue(cfg.system_input_method)
         self.assertEqual(cfg.font, 'Noto Sans Mono CJK TC 14')
         self.assertEqual(cfg.cycle_order, ['cangjie', 'zhuyin'])   # 舊設定中的 off 會被略過
         self.assertFalse(cfg.shift_toggle)
@@ -349,6 +353,32 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(store.load(), {})
         store.save({'zhuyin:ㄓㄨㄥ': ['終']})
         self.assertEqual(store.load(), {'zhuyin:ㄓㄨㄥ': ['終']})
+
+
+class ChineseOnlyTest(unittest.TestCase):
+    """中文模式只輸入中文：Caps Lock／Shift 的大寫字母照樣轉成中文"""
+
+    def test_uppercase_is_chinese(self):
+        self.assertEqual(type_keys(make('zhuyin'), 'SU3CL3{Enter}'), '你好')
+        self.assertEqual(type_keys(make('zhuyin'), 'Su3Cl3{Enter}'), '你好')
+        self.assertEqual(type_keys(make('pinyin'), 'NIHAO '), '你好')
+        self.assertEqual(type_keys(make('pinyin'), 'NiHao{Enter}'), '你好')
+        self.assertEqual(type_keys(make('cangjie'), 'HQI '), '我')
+
+    def test_pinyin_rejects_invalid_letters(self):
+        s = make('pinyin')
+        for bad in 'iuv':
+            r = s.handle(('char', bad, ''))
+            self.assertTrue(r.get('bell'), bad)
+            self.assertNotIn('commit', r)
+            self.assertFalse(s.is_composing(), bad)
+        type_keys(s, 'ni')
+        self.assertTrue(s.handle(('char', 'i', '')).get('bell'))
+        self.assertEqual(s.raw, 'ni')
+        self.assertEqual(type_keys(s, 'hao '), '你好')
+        type_keys(s, 'zgr')
+        self.assertEqual(s.raw, 'zgr')
+        type_keys(s, '{Escape}')
 
 
 class WalkTest(unittest.TestCase):

@@ -1,5 +1,21 @@
 # 變更記錄
 
+## 1.1.1
+
+- **中文模式只輸入中文**：Caps Lock 開著或按 `Shift` 打的大寫字母，照樣當成注音／拼音／倉頡的按鍵，不再輸出英文字母
+- 拼音：`Enter` 改為送出轉換後的中文（原本送出英文字母）
+- 拼音：不接受組不成拼音的字母（例如以 `i`、`u`、`v` 開頭），避免英文字母被當成結果送出
+
+**除了輸入法用的快捷鍵，其他按鍵組合都照常交給終端機裡的程式**（例如 AI 助理等命令列工具）：
+
+- 修正：按 `Ctrl+Shift+U` 或 `Ctrl+Shift+E` 之後，按鍵全部被吃掉、程式收不到任何快捷鍵（看起來像當掉）。
+  原因是 GTK／ibus 的 Unicode／表情符號輸入功能；zhterm 本身就是輸入法，改為預設關閉
+  （新設定 `[terminal] system_input_method`，終端機裡執行的程式不受影響）。
+  `Ctrl+Shift+F`、`Ctrl+Shift+G`、`Ctrl+Shift+H`、`Ctrl+Shift+數字`、`Ctrl+Shift+Enter` 等也恢復正常。
+- `Ctrl+-`／`Ctrl+_`（復原）交給程式，不再縮小字型；縮小字型改用 `Ctrl+數字鍵盤-` 或 `Ctrl+滑鼠滾輪`
+- `Ctrl+PageUp`／`Ctrl+PageDown` 交給程式，不再切換分頁；切換分頁改用 `Ctrl+Tab`／`Ctrl+Shift+Tab`
+- 中文模式：`Ctrl+Shift+[` `]` `\`（送出 Esc、`^]`、`^\`）交給程式，不再轉成『』｜
+
 ## 1.1.0
 
 注音輸入法的操作改為比照微軟注音（依微軟官方文件「Microsoft 繁體中文 IME」）：

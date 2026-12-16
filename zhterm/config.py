@@ -22,6 +22,9 @@ shell =
 # 顏色
 background = #1e1e1e
 foreground = #d4d4d4
+# 使用系統（GTK／ibus）的輸入功能。預設關閉：它的 Ctrl+Shift+U、Ctrl+Shift+E（Unicode／表情符號輸入）
+# 會吃掉之後的按鍵，讓程式收不到快捷鍵。需要死鍵（dead key）或 Compose 鍵輸入歐洲語言字母時才開啟。
+system_input_method = false
 
 [ime]
 # 啟動時的輸入模式：off（英）、zhuyin、pinyin、cangjie
@@ -75,6 +78,7 @@ class Config(object):
         self.shell = (t.get('shell') or '').strip()
         self.background = (t.get('background') or '#1e1e1e').strip()
         self.foreground = (t.get('foreground') or '#d4d4d4').strip()
+        self.system_input_method = _bool(t, 'system_input_method', False)
 
         mode = (i.get('startup_mode') or 'off').strip()
         self.startup_mode = mode if mode in SCHEME_IDS else 'off'

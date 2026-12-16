@@ -6,6 +6,8 @@
   切換鍵比照微軟注音：單按 Shift 切換中／英、Shift+Space 切換全形／半形，
   另以 Ctrl+Shift+Space 切換注音／拼音／倉頡。
   英文模式只處理切換鍵與程式快速鍵（全形時另把英數字轉成全形），其餘照常交給 VTE。
+  除了輸入法的切換鍵與中文模式的 Ctrl+符號，只保留不會讓程式少收到快捷鍵的終端機快速鍵（見 _app_shortcut）；
+  另外關閉 GTK／ibus 的輸入功能，避免 Ctrl+Shift+U／E 吃掉之後的按鍵。
   中文模式下按鍵送進輸入法，組好的文字用 feed_child 送給 shell。
   組字內容與候選字以浮動標籤顯示在游標位置。
 """
@@ -31,6 +33,26 @@ from .ime.special import SpecialInput  # noqa: E402
 
 APP_ID = 'org.zhterm.Zhterm'
 CARET = '▏'
+
+# 系統輸入功能（GTK／ibus）：預設關閉，避免它的 Ctrl+Shift+U／Ctrl+Shift+E 吃掉按鍵。
+# 只影響 zhterm 本身；終端機裡執行的程式仍使用原本的 GTK_IM_MODULE。
+_IM_ENV = {'overridden': False, 'original': None}
+
+
+def disable_system_input_method():
+    if not _IM_ENV['overridden']:
+        _IM_ENV['original'] = os.environ.get('GTK_IM_MODULE')
+        _IM_ENV['overridden'] = True
+    os.environ['GTK_IM_MODULE'] = 'gtk-im-context-none'
+
+
+def child_environment():
+    """額外給終端機中程式的環境變數"""
+    envv = ['ZHTERM=1', 'COLORTERM=truecolor', 'TERM_PROGRAM=zhterm']
+    if _IM_ENV['overridden']:
+        # VTE 只能覆寫、不能刪除環境變數；GTK 把空值視同未設定
+        envv.append('GTK_IM_MODULE=' + (_IM_ENV['original'] or ''))
+    return envv
 
 # 非組字時交給 VTE、組字時交給輸入法的特殊鍵
 SPECIAL_KEYS = {
@@ -155,7 +177,7 @@ class TermPage(Gtk.Overlay):
         return box
 
     def spawn(self, argv, cwd):
-        envv = ['ZHTERM=1', 'COLORTERM=truecolor', 'TERM_PROGRAM=zhterm']
+        envv = child_environment()
         flags = GLib.SpawnFlags.SEARCH_PATH
         try:
             if hasattr(self.term, 'spawn_sync'):
@@ -260,6 +282,7 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         term.connect('key-press-event', self._on_key, page)
         term.connect('key-release-event', self._on_key_release, page)
         term.connect('button-press-event', self._on_button)
+        term.connect('scroll-event', self._on_scroll)
         term.connect('child-exited', self._on_child_exited, page)
         term.connect('window-title-changed', self._on_title, page)
         for sig in ('cursor-moved', 'contents-changed', 'size-allocate'):
@@ -552,46 +575,68 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         self._queue_render()
 
     def _app_shortcut(self, page, name, keyval, ctrl, shift, alt):
-        if alt:
+        """終端機本身的快速鍵。
+
+        只使用「程式本來就收不到差別」的組合：VTE 對 Ctrl+Shift+字母送出的內容與 Ctrl+字母相同、
+        Ctrl+= Ctrl++ Ctrl+0 送出的是一般的 = + 0、Ctrl+Tab 與 Tab 相同。
+        會送出特殊內容的組合（Ctrl+- = Ctrl+_ 復原、Ctrl+PageUp/PageDown 等）一律交給程式。
+        """
+        if alt or not ctrl:
             return False
         term = page.term
         lower = Gdk.keyval_name(Gdk.keyval_to_lower(keyval)) or ''
-        if ctrl and shift:
-            if lower == 'c':
-                self._copy(term)
-            elif lower == 'v':
-                self._commit_pending(page)
-                term.paste_clipboard()
-            elif lower == 't':
-                self.add_tab(cwd=self._cwd_of(page))
-            elif lower == 'w':
-                self.close_tab(page)
-            elif lower == 'n':
-                self.app.new_window(cwd=self._cwd_of(page))
-            elif name in ('plus', 'equal', 'KP_Add'):
-                term.set_font_scale(term.get_font_scale() * 1.1)
-            elif name in ('underscore', 'minus', 'KP_Subtract'):
-                term.set_font_scale(term.get_font_scale() / 1.1)
+        if name in ('Tab', 'ISO_Left_Tab', 'KP_Tab') and self.notebook.get_n_pages() > 1:
+            if shift or name == 'ISO_Left_Tab':
+                self._switch_tab(-1)            # Ctrl+Shift+Tab：上一個分頁
             else:
-                return False
-            self._queue_render()
-            return True
-        if ctrl:
-            if name == 'Page_Up':
-                self.notebook.prev_page()
-            elif name == 'Page_Down':
-                self.notebook.next_page()
-            elif name in ('plus', 'equal', 'KP_Add'):
-                term.set_font_scale(term.get_font_scale() * 1.1)
-            elif name in ('minus', 'KP_Subtract'):
-                term.set_font_scale(term.get_font_scale() / 1.1)
-            elif name in ('0', 'KP_0', 'KP_Insert'):
-                term.set_font_scale(1.0)
-            else:
-                return False
-            self._queue_render()
-            return True
-        return False
+                self._switch_tab(1)             # Ctrl+Tab：下一個分頁
+        elif shift and lower == 'c':
+            self._copy(term)
+        elif shift and lower == 'v':
+            self._commit_pending(page)
+            term.paste_clipboard()
+        elif shift and lower == 't':
+            self.add_tab(cwd=self._cwd_of(page))
+        elif shift and lower == 'w':
+            self.close_tab(page)
+        elif shift and lower == 'n':
+            self.app.new_window(cwd=self._cwd_of(page))
+        elif name in ('plus', 'equal', 'KP_Add'):
+            self._zoom(term, 1.1)
+        elif name == 'KP_Subtract':
+            self._zoom(term, 1 / 1.1)
+        elif name in ('0', 'KP_0', 'KP_Insert') and not shift:
+            self._zoom(term, None)
+        else:
+            return False
+        self._queue_render()
+        return True
+
+    def _switch_tab(self, step):
+        n = self.notebook.get_n_pages()
+        self.notebook.set_current_page((self.notebook.get_current_page() + step) % n)
+
+    @staticmethod
+    def _zoom(term, factor):
+        term.set_font_scale(1.0 if factor is None else min(5.0, max(0.3, term.get_font_scale() * factor)))
+
+    def _on_scroll(self, term, event):
+        self._shift_tap = None   # 按著 Shift 捲動不算單按 Shift
+        if not event.state & Gdk.ModifierType.CONTROL_MASK:
+            return False
+        # Ctrl+滑鼠滾輪：放大／縮小字型
+        direction = event.direction
+        if direction == Gdk.ScrollDirection.SMOOTH:
+            ok, dx, dy = event.get_scroll_deltas()
+            if not ok or dy == 0:
+                return True
+            direction = Gdk.ScrollDirection.UP if dy < 0 else Gdk.ScrollDirection.DOWN
+        if direction == Gdk.ScrollDirection.UP:
+            self._zoom(term, 1.1)
+        elif direction == Gdk.ScrollDirection.DOWN:
+            self._zoom(term, 1 / 1.1)
+        self._queue_render()
+        return True
 
     @staticmethod
     def _copy(term):
@@ -700,6 +745,8 @@ class ZhTermApp(Gtk.Application):
     def __init__(self, argv=None, cwd=None):
         Gtk.Application.__init__(self, application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE)
         self.cfg = Config()
+        if not self.cfg.system_input_method:
+            disable_system_input_method()   # 必須在建立終端機之前
         self.engine = Engine()
         self.store = UserDictStore()
         self.user = UserModel(self.store.load(), self._schedule_save)

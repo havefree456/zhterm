@@ -6,7 +6,7 @@
   空白鍵  選擇反白的候選字
   1–9    選擇候選字
   - =    上一頁／下一頁
-  Enter  直接送出英文字母
+  Enter  送出轉換後的中文
 """
 
 from .dictionary import walk, apply_preference
@@ -48,8 +48,15 @@ class PinyinScheme(object):
 
     # ------------------------------------------------------------------
     def _char(self, ch, last_char):
+        # 中文模式只輸入中文：大寫字母（Caps Lock 或 Shift）一律當成小寫的拼音
+        if len(ch) == 1 and 'A' <= ch <= 'Z':
+            ch = ch.lower()
         if len(ch) == 1 and ch in LOWER:
-            self.raw += ch
+            nxt = self.raw + ch
+            # 不接受組不成拼音的字母（例如以 i、u、v 開頭），避免把英文字母當成結果送出
+            if any(s.kind == 'raw' for s in self.table.segment(nxt)):
+                return {'bell': '「%s」不是有效的拼音' % nxt.replace("'", '')}
+            self.raw = nxt
             self._refresh()
             return {}
 
@@ -96,7 +103,8 @@ class PinyinScheme(object):
                 self._refresh()
             return {}
         if name == 'Enter':
-            return {'commit': self.flush_raw()}
+            # 中文模式只輸入中文：Enter 送出轉換後的中文（不再送出英文字母）
+            return {'commit': self.flush()}
         if name == 'Escape':
             self.reset()
             return {}

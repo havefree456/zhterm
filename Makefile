@@ -9,7 +9,7 @@
 # 純 Python 程式，不需要編譯；執行時需要 RHEL 8 GNOME 桌面內建的
 # python3-gobject、gtk3、vte291（gnome-terminal 也使用這些元件）。
 
-VERSION  := 1.1.0
+VERSION  := 1.1.1
 PREFIX   ?= /usr/local
 DESTDIR  ?=
 BINDIR   := $(PREFIX)/bin
