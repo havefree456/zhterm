@@ -16,11 +16,13 @@
   ↓ ↑ 移動、空白鍵／PageDown 下一頁、PageUp 上一頁、Tab 或 → 展開成表格、
   數字鍵或 Enter 選字（選字後游標移到下一個字）、Esc 關閉；最後一個候選是注音本身
 關聯詞（設定開啟時）：選字後顯示接續的詞，Shift + 數字選取、空白鍵下一頁
+符號、數字：依序放進組字區（見 base.py）；組字區中以 LIT 開頭的項目為原樣輸出的字元
 """
 
 from .dictionary import walk, apply_preference, top_entry
 from .candidates import CandidateList, last_char_of
 from .punctuation import Punctuator
+from .base import SchemeBase
 
 LAYOUT = {
     '1': 'ㄅ', 'q': 'ㄆ', 'a': 'ㄇ', 'z': 'ㄈ',
@@ -41,9 +43,14 @@ MEDIALS = 'ㄧㄨㄩ'
 MAX_SPAN = 8
 DIGITS = '123456789'
 SHIFT_DIGITS = '!@#$%^&*('   # 美式鍵盤的 Shift+1 … Shift+9
+LIT = '\x1f'                 # 組字區中原樣輸出的字元（符號、數字、英文）
 
 
-class ZhuyinScheme(object):
+def is_literal(syllable):
+    return syllable.startswith(LIT)
+
+
+class ZhuyinScheme(SchemeBase):
     id = 'zhuyin'
 
     def __init__(self, dic, user, options):
@@ -121,14 +128,16 @@ class ZhuyinScheme(object):
             if ch == ' ':
                 if self.syllables:
                     self._open_candidates()
+                    if self.cand is None:          # 游標處是符號等沒有候選字的字元：當成空白
+                        return self.insert_literal(' ')
                     return {}
-                return {'commit': ' '}
+                return self.type_literal(' ')
             return {'bell': '請先輸入注音符號（數字請用數字鍵盤，或按 Shift 切換英文）'}
 
-        # 其他字元（大寫英文、標點、符號）：先送出組字內容，再輸入該字元
-        pre = self.flush()
-        punct = self.punct.convert(ch, last_char_of(pre) or last_char) if self.options['full_width'] else None
-        return {'commit': pre + (punct or ch)}
+        # 其他字元（標點、符號）：半形；組字區有內容時依序放進組字區
+        if self.options.get('chinese_punct'):   # 舊版標點才需要前一個字（判斷 3.14 這類數字）
+            last_char = last_char_of(self._text_before_cursor()) or last_char
+        return self.type_literal(self.symbol_text(ch, last_char))
 
     def _key(self, name):
         if not self.is_composing():
@@ -230,9 +239,32 @@ class ZhuyinScheme(object):
         self._insert_at(self.cursor, reading)
         self.cursor += 1
         self.partial = {'i': '', 'm': '', 'f': ''}
+        return self._check_limit()
 
+    def _insert_literal(self, text):
+        """把字元依序放進組字區（游標處）；沒打完的注音會被刪掉（微軟注音的行為）"""
+        self.partial = {'i': '', 'm': '', 'f': ''}
+        self.cand = None
+        self.assoc = None
+        out = ''
+        for ch in text:
+            self._insert_at(self.cursor, LIT + ch)
+            self.cursor += 1
+            out += self._check_limit().get('commit', '')
+        return {'commit': out} if out else {}
+
+    def leave_chinese(self):
+        """切換成英文：刪掉沒打完的注音，已組好的字留在組字區"""
+        self.partial = {'i': '', 'm': '', 'f': ''}
+        self.cand = None
+        self.assoc = None
+
+    def _text_before_cursor(self):
+        return ''.join(t for (s, e, t) in self._walk() if e <= self.cursor)
+
+    def _check_limit(self):
         # 組字區太長時，自動送出最前面的詞
-        limit = max(4, int(self.options['max_syllables']))
+        limit = self._limit()
         if len(self.syllables) > limit:
             first = self._walk()[0]
             k = first[1]
@@ -258,6 +290,9 @@ class ZhuyinScheme(object):
         return 'zhuyin:' + key
 
     def _lookup(self, i, j):
+        span = self.syllables[i:j]
+        if any(is_literal(s) for s in span):
+            return (span[0][1:], 0.0) if j - i == 1 else None
         for (s, e, t, _l) in self.pins:
             if s == i and e == j:
                 return (t, 0.0)
@@ -290,6 +325,8 @@ class ZhuyinScheme(object):
             # 游標在最後：以最後一個字結尾的詞（長的在前）
             spans = [(n - length, n) for length in range(min(MAX_SPAN, n), 0, -1)]
         for (s, e) in spans:
+            if any(is_literal(x) for x in self.syllables[s:e]):
+                continue
             key = '-'.join(self.syllables[s:e])
             entries = apply_preference(self.dict.get(key), self.user.preferred(self._pref_key(key)))
             for text, _score in entries:
@@ -297,6 +334,8 @@ class ZhuyinScheme(object):
         # 最後一個候選字：注音本身
         t = self._target()
         reading = self.syllables[t]
+        if is_literal(reading):
+            return items
         if not any(i['text'] == reading and i['end'] - i['start'] == 1 for i in items):
             items.append({'text': reading, 'start': t, 'end': t + 1, 'key': reading, 'reading': True})
         return items

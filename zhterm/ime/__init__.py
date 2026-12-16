@@ -21,7 +21,7 @@ def default_data_dir():
 
 
 def default_options():
-    return {'page_size': 9, 'full_width': True, 'max_syllables': 20, 'associated': False}
+    return {'page_size': 9, 'max_syllables': 20, 'associated': False, 'chinese_punct': False}
 
 
 class Engine(object):

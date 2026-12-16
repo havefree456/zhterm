@@ -1,18 +1,34 @@
-# zhterm 設定檔（複製到 ~/.config/zhterm/zhterm.conf 後修改）
+# zhterm 設定檔（可以用設定視窗修改；手動修改時，註解要寫在單獨一行）
 
 [terminal]
-# 字型與大小
+# 字型與大小（例如 Monospace 12、Noto Sans Mono CJK TC 14）
 font = Monospace 12
-# 視窗大小（欄 × 列）
+# 新視窗的大小（欄 × 列）
 columns = 100
 rows = 30
-# 捲動緩衝行數
+# 捲動緩衝行數（-1 為不限）
 scrollback = 10000
 # 要執行的 shell（留空則使用 $SHELL）
-shell =
-# 顏色
+shell = 
+# 背景色與文字顏色
 background = #1e1e1e
 foreground = #d4d4d4
+# 游標形狀：block（方塊）、ibeam（直線）、underline（底線）
+cursor_shape = block
+# 游標閃爍：system（依系統設定）、on、off
+cursor_blink = system
+# 程式送出響鈴字元時發出聲音
+audible_bell = false
+# 有新輸出時自動捲到最下面
+scroll_on_output = false
+# 按鍵時自動捲到最下面
+scroll_on_keystroke = true
+# 選取文字時自動複製到剪貼簿
+copy_on_select = false
+# 一律顯示分頁列（關閉時只有兩個以上分頁才顯示）
+always_show_tabs = true
+# 關閉仍有程式在執行的分頁或視窗前先確認
+confirm_close = true
 # 使用系統（GTK／ibus）的輸入功能。預設關閉：它的 Ctrl+Shift+U、Ctrl+Shift+E（Unicode／表情符號輸入）
 # 會吃掉之後的按鍵，讓程式收不到快捷鍵。需要死鍵（dead key）或 Compose 鍵輸入歐洲語言字母時才開啟。
 system_input_method = false
@@ -22,17 +38,49 @@ system_input_method = false
 startup_mode = off
 # 單按 Shift 切換中／英（比照微軟注音）
 shift_toggle = true
-# Ctrl+Shift+Space 切換輸入法的順序（第一個為預設的中文輸入法）
+# 切換輸入法的順序（第一個為預設的中文輸入法）
 cycle_order = zhuyin, pinyin, cangjie
 # 注音選字後顯示關聯詞（Shift+數字選取）
 associated_phrases = false
-# 中文模式下使用全形標點
-full_width_punctuation = true
+# 不按 Ctrl 的標點也輸出中文標點（例如 Shift+, → ，）。預設關閉，與微軟注音相同：
+# 只有 Ctrl+符號（例如 Ctrl+, → ，）才是中文標點，其他符號輸出半形
+chinese_punctuation_without_ctrl = false
 # 每頁候選字數（3–9）
 candidates_per_page = 9
 # 記住選過的字詞
 learning = true
-# 注音組字區最多字數
+# 組字區最多字數（超過時自動送出最前面的字）
 zhuyin_max_length = 20
 # 中文模式下數字鍵盤一律輸出數字（不受 NumLock 影響）
 numpad_digits = true
+
+[shortcuts]
+# 快速鍵（GTK 格式，例如 <Control><Shift>c；多組以空白分隔；留空表示不使用）
+# 複製
+copy = <Control><Shift>c
+# 貼上
+paste = <Control><Shift>v
+# 新分頁
+new_tab = <Control><Shift>t
+# 關閉分頁
+close_tab = <Control><Shift>w
+# 新視窗
+new_window = <Control><Shift>n
+# 下一個分頁
+next_tab = <Control>Tab
+# 上一個分頁
+prev_tab = <Control><Shift>Tab
+# 重新命名分頁
+rename_tab = <Control><Shift>r
+# 放大字型
+zoom_in = <Control>plus <Control>equal <Control>KP_Add
+# 縮小字型
+zoom_out = <Control>KP_Subtract
+# 還原字型大小
+zoom_reset = <Control>0 <Control>KP_0
+# 開啟設定
+preferences = <Control><Shift>p
+# 切換全形／半形
+toggle_width = <Shift>space
+# 切換輸入法（注音／拼音／倉頡）
+cycle_scheme = <Control><Shift>space

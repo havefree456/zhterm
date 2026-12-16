@@ -1,10 +1,23 @@
 # -*- coding: utf-8 -*-
-"""全形標點與全形字元對照。
+"""中文模式的符號輸入（比照 Windows 11 微軟注音實測結果）。
 
-注音模式下 , . / ; - 等鍵是注音符號，所以標點改用 Shift 組合（與微軟注音相同）。
-Ctrl + 符號、` + 符號鍵會輸出對應的全形符號（微軟注音的行為）。
+  Ctrl + 符號鍵       → 中文符號（CTRL_SYMBOLS），放進組字區
+  不按 Ctrl 的符號鍵  → 半形符號（全形模式時為全形）；組字區有內容時依序放進組字區，空的時直接輸出
+  ` + 符號鍵          → 對應的全形符號（特殊輸入）
+設定 chinese_punctuation_without_ctrl 開啟時，不按 Ctrl 的標點也轉成中文標點（舊版行為，見 Punctuator）。
 """
 
+# 中文模式 Ctrl + 符號鍵（Shift 符號為 Ctrl+Shift）。
+# 微軟注音實測：Ctrl+, . ; ' [ ] → ，。；、【】、Ctrl+Shift+[ ] ; / 1 → ｛｝：？！
+# 另外加上微軟注音沒有輸出的 Ctrl+Shift+` 9 0 , . → ～（）《》。
+# 其他 Ctrl+符號（Ctrl+- Ctrl+/ Ctrl+\ 等）微軟注音不處理，照常交給程式（例如 Ctrl+_ 復原）。
+CTRL_SYMBOLS = {
+    ',': '，', '.': '。', ';': '；', "'": '、', '[': '【', ']': '】',
+    '{': '｛', '}': '｝', ':': '：', '?': '？', '!': '！',
+    '~': '～', '(': '（', ')': '）', '<': '《', '>': '》',
+}
+
+# 舊版行為（chinese_punctuation_without_ctrl）：不按 Ctrl 的標點也轉成中文標點
 ZHUYIN = {
     '<': '，', '>': '。', '?': '？', ':': '：', '"': '；', "'": '、',
     '[': '「', ']': '」', '{': '『', '}': '』', '!': '！', '(': '（', ')': '）', '~': '～',
@@ -15,19 +28,11 @@ LETTER_BASED = {
     '[': '「', ']': '」', '{': '『', '}': '』', '(': '（', ')': '）', '<': '《', '>': '》', '~': '～',
 }
 
-# Ctrl + 符號、` + 符號 → 全形符號；未列出的符號使用一般全形字元（U+FF01–FF5E）
+# ` + 符號 → 全形符號；未列出的符號使用一般全形字元（U+FF01–FF5E）
 SYMBOL_OVERRIDES = {
     "'": '、', ',': '，', '.': '。', ';': '；',
     '[': '「', ']': '」', '{': '『', '}': '』', '<': '《', '>': '》',
 }
-
-# 終端機中會送出控制碼的 Ctrl 組合，不轉成全形符號，照常交給程式：
-#   Ctrl+[ Ctrl+{ = Esc、Ctrl+\ Ctrl+| = SIGQUIT、Ctrl+] Ctrl+} 、Ctrl+/ Ctrl+_ Ctrl+- = 復原、
-#   Ctrl+@ = NUL、Ctrl+^ Ctrl+~、Ctrl+`；Ctrl+= Ctrl++ 為字型縮放
-CTRL_EXCLUDED = set('[]{}\\|/_@^`~=+-')
-
-# 相容舊名稱：Ctrl+' Ctrl+, Ctrl+. Ctrl+; → 、，。；
-CTRL_PUNCT = {"'": '、', ',': '，', '.': '。', ';': '；'}
 
 
 def full_width_char(ch):
@@ -50,10 +55,8 @@ def symbol_full_width(ch):
 
 
 def ctrl_symbol(ch):
-    """Ctrl + 符號鍵 → 全形符號；字母、數字與終端機控制鍵回傳 None"""
-    if len(ch) != 1 or ch.isalnum() or ch in CTRL_EXCLUDED or not (0x21 <= ord(ch) <= 0x7e):
-        return None
-    return symbol_full_width(ch)
+    """中文模式 Ctrl + 符號鍵 → 中文符號；不是中文符號鍵回傳 None（交給程式）"""
+    return CTRL_SYMBOLS.get(ch)
 
 
 class Punctuator(object):

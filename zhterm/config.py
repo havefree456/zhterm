@@ -1,53 +1,80 @@
 # -*- coding: utf-8 -*-
-"""設定檔：~/.config/zhterm/zhterm.conf（INI 格式，可省略）"""
+"""設定檔：~/.config/zhterm/zhterm.conf（INI 格式，可省略；設定視窗會寫入這個檔案）"""
 
 import configparser
 import io
 import json
 import os
 
-DEFAULT_CONFIG = u"""\
-# zhterm 設定檔（複製到 ~/.config/zhterm/zhterm.conf 後修改）
-
-[terminal]
-# 字型與大小
-font = Monospace 12
-# 視窗大小（欄 × 列）
-columns = 100
-rows = 30
-# 捲動緩衝行數
-scrollback = 10000
-# 要執行的 shell（留空則使用 $SHELL）
-shell =
-# 顏色
-background = #1e1e1e
-foreground = #d4d4d4
-# 使用系統（GTK／ibus）的輸入功能。預設關閉：它的 Ctrl+Shift+U、Ctrl+Shift+E（Unicode／表情符號輸入）
-# 會吃掉之後的按鍵，讓程式收不到快捷鍵。需要死鍵（dead key）或 Compose 鍵輸入歐洲語言字母時才開啟。
-system_input_method = false
-
-[ime]
-# 啟動時的輸入模式：off（英）、zhuyin、pinyin、cangjie
-startup_mode = off
-# 單按 Shift 切換中／英（比照微軟注音）
-shift_toggle = true
-# Ctrl+Shift+Space 切換輸入法的順序（第一個為預設的中文輸入法）
-cycle_order = zhuyin, pinyin, cangjie
-# 注音選字後顯示關聯詞（Shift+數字選取）
-associated_phrases = false
-# 中文模式下使用全形標點
-full_width_punctuation = true
-# 每頁候選字數（3–9）
-candidates_per_page = 9
-# 記住選過的字詞
-learning = true
-# 注音組字區最多字數
-zhuyin_max_length = 20
-# 中文模式下數字鍵盤一律輸出數字（不受 NumLock 影響）
-numpad_digits = true
-"""
-
 SCHEME_IDS = ('zhuyin', 'pinyin', 'cangjie')
+
+# 終端機與輸入法的快速鍵（GTK 加速鍵格式；同一個功能有多組時以空白分隔，留空表示不使用）
+SHORTCUTS = [
+    # (設定名稱, 說明, 預設值)
+    ('copy', '複製', '<Control><Shift>c'),
+    ('paste', '貼上', '<Control><Shift>v'),
+    ('new_tab', '新分頁', '<Control><Shift>t'),
+    ('close_tab', '關閉分頁', '<Control><Shift>w'),
+    ('new_window', '新視窗', '<Control><Shift>n'),
+    ('next_tab', '下一個分頁', '<Control>Tab'),
+    ('prev_tab', '上一個分頁', '<Control><Shift>Tab'),
+    ('rename_tab', '重新命名分頁', '<Control><Shift>r'),
+    ('zoom_in', '放大字型', '<Control>plus <Control>equal <Control>KP_Add'),
+    ('zoom_out', '縮小字型', '<Control>KP_Subtract'),
+    ('zoom_reset', '還原字型大小', '<Control>0 <Control>KP_0'),
+    ('preferences', '開啟設定', '<Control><Shift>p'),
+    ('toggle_width', '切換全形／半形', '<Shift>space'),
+    ('cycle_scheme', '切換輸入法（注音／拼音／倉頡）', '<Control><Shift>space'),
+]
+
+# (區段, 名稱, 型別, 預設值, 說明)；型別：str、int:最小:最大、bool、choice:選項|…、order
+OPTIONS = [
+    ('terminal', 'font', 'str', 'Monospace 12', '字型與大小（例如 Monospace 12、Noto Sans Mono CJK TC 14）'),
+    ('terminal', 'columns', 'int:20:1000', 100, '新視窗的大小（欄 × 列）'),
+    ('terminal', 'rows', 'int:5:500', 30, ''),
+    ('terminal', 'scrollback', 'int:-1:1000000', 10000, '捲動緩衝行數（-1 為不限）'),
+    ('terminal', 'shell', 'str', '', '要執行的 shell（留空則使用 $SHELL）'),
+    ('terminal', 'background', 'str', '#1e1e1e', '背景色與文字顏色'),
+    ('terminal', 'foreground', 'str', '#d4d4d4', ''),
+    ('terminal', 'cursor_shape', 'choice:block|ibeam|underline', 'block', '游標形狀：block（方塊）、ibeam（直線）、underline（底線）'),
+    ('terminal', 'cursor_blink', 'choice:system|on|off', 'system', '游標閃爍：system（依系統設定）、on、off'),
+    ('terminal', 'audible_bell', 'bool', False, '程式送出響鈴字元時發出聲音'),
+    ('terminal', 'scroll_on_output', 'bool', False, '有新輸出時自動捲到最下面'),
+    ('terminal', 'scroll_on_keystroke', 'bool', True, '按鍵時自動捲到最下面'),
+    ('terminal', 'copy_on_select', 'bool', False, '選取文字時自動複製到剪貼簿'),
+    ('terminal', 'always_show_tabs', 'bool', True, '一律顯示分頁列（關閉時只有兩個以上分頁才顯示）'),
+    ('terminal', 'confirm_close', 'bool', True, '關閉仍有程式在執行的分頁或視窗前先確認'),
+    ('terminal', 'system_input_method', 'bool', False,
+     '使用系統（GTK／ibus）的輸入功能。預設關閉：它的 Ctrl+Shift+U、Ctrl+Shift+E（Unicode／表情符號輸入）\n'
+     '會吃掉之後的按鍵，讓程式收不到快捷鍵。需要死鍵（dead key）或 Compose 鍵輸入歐洲語言字母時才開啟。'),
+    ('ime', 'startup_mode', 'choice:off|zhuyin|pinyin|cangjie', 'off', '啟動時的輸入模式：off（英）、zhuyin、pinyin、cangjie'),
+    ('ime', 'shift_toggle', 'bool', True, '單按 Shift 切換中／英（比照微軟注音）'),
+    ('ime', 'cycle_order', 'order', 'zhuyin, pinyin, cangjie', '切換輸入法的順序（第一個為預設的中文輸入法）'),
+    ('ime', 'associated_phrases', 'bool', False, '注音選字後顯示關聯詞（Shift+數字選取）'),
+    ('ime', 'chinese_punctuation_without_ctrl', 'bool', False,
+     '不按 Ctrl 的標點也輸出中文標點（例如 Shift+, → ，）。預設關閉，與微軟注音相同：\n'
+     '只有 Ctrl+符號（例如 Ctrl+, → ，）才是中文標點，其他符號輸出半形'),
+    ('ime', 'candidates_per_page', 'int:3:9', 9, '每頁候選字數（3–9）'),
+    ('ime', 'learning', 'bool', True, '記住選過的字詞'),
+    ('ime', 'zhuyin_max_length', 'int:4:60', 20, '組字區最多字數（超過時自動送出最前面的字）'),
+    ('ime', 'numpad_digits', 'bool', True, '中文模式下數字鍵盤一律輸出數字（不受 NumLock 影響）'),
+]
+OPTIONS += [('shortcuts', key, 'str', default, label) for (key, label, default) in SHORTCUTS]
+
+# 設定名稱與程式中屬性名稱不同的項目（沿用舊名稱）
+ATTR = {
+    'associated_phrases': 'associated',
+    'candidates_per_page': 'page_size',
+    'zhuyin_max_length': 'max_syllables',
+}
+
+HEADER = u'# zhterm 設定檔（可以用設定視窗修改；手動修改時，註解要寫在單獨一行）\n'
+
+
+def attr_name(section, key):
+    if section == 'shortcuts':
+        return 'shortcut_' + key
+    return ATTR.get(key, key)
 
 
 def config_dir():
@@ -60,58 +87,92 @@ def data_home():
     return os.path.join(base, 'zhterm')
 
 
+def _parse(kind, raw, default):
+    raw = '' if raw is None else str(raw).strip()
+    if kind == 'bool':
+        low = raw.lower()
+        if low in ('1', 'yes', 'true', 'on'):
+            return True
+        if low in ('0', 'no', 'false', 'off'):
+            return False
+        return default
+    if kind.startswith('int:'):
+        _k, lo, hi = kind.split(':')
+        try:
+            return min(int(hi), max(int(lo), int(raw)))
+        except ValueError:
+            return default
+    if kind.startswith('choice:'):
+        return raw if raw in kind[7:].split('|') else default
+    if kind == 'order':
+        order = []
+        for x in raw.replace(',', ' ').split():
+            if x in SCHEME_IDS and x not in order:   # 舊設定中的 off 直接略過
+                order.append(x)
+        return order or list(SCHEME_IDS)
+    return raw
+
+
+def _format(kind, value):
+    if kind == 'bool':
+        return 'true' if value else 'false'
+    if kind == 'order':
+        return ', '.join(value)
+    return str(value)
+
+
 class Config(object):
     def __init__(self, path=None):
         self.path = path or os.path.join(config_dir(), 'zhterm.conf')
         # 不使用行尾註解：顏色值以 # 開頭（例如 #1e1e1e），會被誤判成註解
         cp = configparser.ConfigParser(interpolation=None)
-        cp.read_string(DEFAULT_CONFIG)
         if os.path.exists(self.path):
             with io.open(self.path, encoding='utf-8') as f:
                 cp.read_file(f)
-        t = cp['terminal']
-        i = cp['ime']
-        self.font = t.get('font', 'Monospace 12').strip() or 'Monospace 12'
-        self.columns = _int(t.get('columns'), 100, 20, 1000)
-        self.rows = _int(t.get('rows'), 30, 5, 500)
-        self.scrollback = _int(t.get('scrollback'), 10000, 0, 1000000)
-        self.shell = (t.get('shell') or '').strip()
-        self.background = (t.get('background') or '#1e1e1e').strip()
-        self.foreground = (t.get('foreground') or '#d4d4d4').strip()
-        self.system_input_method = _bool(t, 'system_input_method', False)
-
-        mode = (i.get('startup_mode') or 'off').strip()
-        self.startup_mode = mode if mode in SCHEME_IDS else 'off'
-        order = []
-        for x in (i.get('cycle_order') or '').replace(',', ' ').split():
-            if x in SCHEME_IDS and x not in order:   # 舊設定中的 off 直接略過
-                order.append(x)
-        self.cycle_order = order or ['zhuyin', 'pinyin', 'cangjie']
-        self.shift_toggle = _bool(i, 'shift_toggle', True)
-        self.associated = _bool(i, 'associated_phrases', False)
-        self.full_width = _bool(i, 'full_width_punctuation', True)
-        self.page_size = _int(i.get('candidates_per_page'), 9, 3, 9)
-        self.learning = _bool(i, 'learning', True)
-        self.max_syllables = _int(i.get('zhuyin_max_length'), 20, 4, 60)
-        self.numpad_digits = _bool(i, 'numpad_digits', True)
+        for section, key, kind, default, _doc in OPTIONS:
+            raw = cp.get(section, key, fallback=None) if cp.has_section(section) else None
+            value = _parse(kind, default if raw is None else raw, _parse(kind, default, None))
+            if section == 'terminal' and key == 'font' and not value:
+                value = default
+            setattr(self, attr_name(section, key), value)
 
     def ime_options(self):
-        return {'page_size': self.page_size, 'full_width': self.full_width,
-                'max_syllables': self.max_syllables, 'associated': self.associated}
+        return {'page_size': self.page_size, 'max_syllables': self.max_syllables, 'associated': self.associated,
+                'chinese_punct': self.chinese_punctuation_without_ctrl}
+
+    def shortcuts(self):
+        """{功能: [加速鍵字串, ...]}"""
+        return {key: getattr(self, 'shortcut_' + key).split() for (key, _l, _d) in SHORTCUTS}
+
+    def to_ini(self):
+        out = [HEADER]
+        section = None
+        for sec, key, kind, _default, doc in OPTIONS:
+            if sec != section:
+                section = sec
+                out.append(u'\n[%s]\n' % sec)
+                if sec == 'shortcuts':
+                    out.append(u'# 快速鍵（GTK 格式，例如 <Control><Shift>c；多組以空白分隔；留空表示不使用）\n')
+            if doc and sec != 'shortcuts':
+                out.extend(u'# %s\n' % line for line in doc.split('\n'))
+            elif sec == 'shortcuts':
+                out.append(u'# %s\n' % doc)
+            out.append(u'%s = %s\n' % (key, _format(kind, getattr(self, attr_name(sec, key)))))
+        return u''.join(out)
+
+    def save(self):
+        d = os.path.dirname(self.path)
+        if not os.path.isdir(d):
+            os.makedirs(d)
+        tmp = self.path + '.tmp'
+        with io.open(tmp, 'w', encoding='utf-8') as f:
+            f.write(self.to_ini())
+        os.replace(tmp, self.path)
 
 
-def _int(value, default, lo, hi):
-    try:
-        return min(hi, max(lo, int(str(value).strip())))
-    except (TypeError, ValueError):
-        return default
-
-
-def _bool(section, key, default):
-    try:
-        return section.getboolean(key, default)
-    except ValueError:
-        return default
+def default_config_text():
+    """預設設定檔內容（zhterm.conf.example）"""
+    return Config(os.path.join(os.sep, 'nonexistent', 'zhterm.conf')).to_ini()
 
 
 class UserDictStore(object):

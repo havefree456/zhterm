@@ -5,12 +5,14 @@
   n弓 o人 p心 q手 r口 s尸 t廿 u山 v女 w田 x難 y卜 z重
 
   最多五碼；* 為萬用字元（例如 a*r）
-  空白鍵 / Enter：選擇反白的候選字；1–9：選字；- =：翻頁
+  空白鍵：選擇反白的候選字；1–9：選字；- =：翻頁；Enter：送出組字區（有字碼時先選反白的字）
+選好的字留在組字區，符號、數字依序放進組字區（見 base.py），按 Enter 才送出
 """
 
 from .dictionary import apply_preference
 from .candidates import CandidateList, last_char_of
 from .punctuation import Punctuator
+from .base import SchemeBase
 
 RADICALS = '日月金木水火土竹戈十大中一弓人心手口尸廿山女田難卜重'
 MAX_CODE = 5
@@ -19,7 +21,7 @@ DIGITS = '123456789'
 LOWER = 'abcdefghijklmnopqrstuvwxyz'
 
 
-class CangjieScheme(object):
+class CangjieScheme(SchemeBase):
     id = 'cangjie'
 
     def __init__(self, dic, user, options):
@@ -30,11 +32,12 @@ class CangjieScheme(object):
         self.reset()
 
     def reset(self):
+        self.text = []      # 組字區中已選好的字與符號
         self.code = ''
         self.cand = None
 
     def is_composing(self):
-        return bool(self.code)
+        return bool(self.code) or bool(self.text)
 
     def handle(self, inp):
         if inp[0] == 'char':
@@ -51,7 +54,7 @@ class CangjieScheme(object):
             self.code += ch
             self._refresh()
             return {}
-        if self.is_composing():
+        if self.code:
             if ch == '*':
                 if not self.code.endswith('*'):
                     self.code += '*'
@@ -73,28 +76,52 @@ class CangjieScheme(object):
                 return {}
             if ch == '0':
                 return {}
-            pre = self.flush()
-            punct = self.punct.convert(ch, last_char_of(pre) or last_char) if self.options['full_width'] else None
-            return {'commit': pre + (punct or ch)}
-        punct = self.punct.convert(ch, last_char) if self.options['full_width'] else None
-        return {'commit': punct or ch}
+        # 其他字元（標點、符號、數字）：半形；組字區有內容時依序放進組字區
+        if self.options.get('chinese_punct'):   # 舊版標點：先選好字，才能判斷前一個字
+            self._settle()
+            last_char = last_char_of(''.join(self.text)) or last_char
+        return self.type_literal(self.symbol_text(ch, last_char))
+
+    def _settle(self):
+        """有候選字的倉頡碼先選反白的字，查不到字的倉頡碼刪掉"""
+        item = self.cand.current() if (self.code and self.cand) else None
+        if item:
+            self._select(item, check=False)
+        self.code = ''
+        self.cand = None
+
+    def _insert_literal(self, text):
+        """把字元依序放進組字區"""
+        self._settle()
+        self.text.extend(text)
+        return self._check_limit()
+
+    def leave_chinese(self):
+        """切換成英文：刪掉沒打完的倉頡碼，已選好的字留在組字區"""
+        self.code = ''
+        self.cand = None
+
+    def _check_limit(self):
+        out = ''
+        while len(self.text) > self._limit():
+            out += self.text.pop(0)
+        return {'commit': out} if out else {}
 
     def _key(self, name):
         if not self.is_composing():
             return {'passthrough': True}
         if name == 'Backspace':
-            self.code = self.code[:-1]
             if self.code:
-                self._refresh()
-            else:
-                self.reset()
+                self.code = self.code[:-1]
+                if self.code:
+                    self._refresh()
+                else:
+                    self.cand = None
+            elif self.text:
+                self.text.pop()
             return {}
         if name == 'Enter':
-            item = self.cand.current() if self.cand else None
-            if item:
-                return self._select(item)
-            self.reset()
-            return {}
+            return {'commit': self.flush()}
         if name == 'Escape':
             self.reset()
             return {}
@@ -129,20 +156,25 @@ class CangjieScheme(object):
     def _refresh(self):
         self.cand = CandidateList(self._lookup(), self.options['page_size'])
 
-    def _select(self, item):
+    def _select(self, item, check=True):
         if '*' not in self.code and not item.get('prefix'):
             self.user.pick('cangjie:' + self.code, item['text'])
-        self.reset()
-        return {'commit': item['text']}
+        self.text.append(item['text'])   # 選好的字留在組字區，按 Enter 才送出
+        self.code = ''
+        self.cand = None
+        return self._check_limit() if check else {}
 
     def flush(self):
-        """送出反白的候選字（沒有候選字則捨棄）"""
-        item = self.cand.current() if self.cand else None
+        """送出組字區（有字碼時加上反白的候選字；沒有候選字則捨棄字碼）"""
+        item = self.cand.current() if (self.code and self.cand) else None
+        out = ''.join(self.text) + (item['text'] if item else '')
+        if item and '*' not in self.code and not item.get('prefix'):
+            self.user.pick('cangjie:' + self.code, item['text'])
         self.reset()
-        return item['text'] if item else ''
+        return out
 
     def view(self):
-        pre = ''.join('＊' if c == '*' else RADICALS[ord(c) - 97] for c in self.code)
+        pre = ''.join(self.text) + ''.join('＊' if c == '*' else RADICALS[ord(c) - 97] for c in self.code)
         return {
             'preedit': pre,
             'caret': None,

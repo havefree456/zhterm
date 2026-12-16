@@ -1,5 +1,51 @@
 # 變更記錄
 
+## 1.3.0
+
+組字區與符號規則比照 Windows 11 微軟注音實測結果：
+
+- **組字區與候選字移到視窗下方的狀態列**，不再浮在終端機上；`Tab` 展開的候選字表格浮在終端機左下角，
+  不會改變終端機大小
+- **中文、符號、數字依序放在組字區**，不會因為打了標點或數字就把前面的中文送出，按 `Enter` 才送出；
+  組字區空的時候，不按 Ctrl 的符號與數字鍵盤的數字直接輸出（與微軟注音相同）
+- **切換成英文時，沒打完的注音直接刪掉**（不再打出 ㄨㄣ 等注音符號）；已組好的字留在組字區，
+  接著打的英文也依序放進組字區，按 `Enter` 一起送出。倉頡同樣刪掉沒打完的字碼；拼音的字母當成英文保留
+- **符號規則與微軟注音相同：只有 `Ctrl`+符號才是中文符號**，不按 Ctrl 的符號為半形（例如 `Shift+,` → `<`）。
+  新增 `Ctrl+[` `]` → 【】、`Ctrl+Shift+[` `]` → ｛｝、`` Ctrl+Shift+` `` → ～、`Ctrl+Shift+9` `0` → （）、
+  `Ctrl+Shift+,` `.` → 《》。舊版行為可在設定中開啟「不按 Ctrl 的標點也輸出中文標點」
+- 打符號時，沒打完的注音被刪掉（與微軟注音相同）
+- 拼音、倉頡：選好的字留在組字區，按 `Enter` 才送出
+
+分頁：
+
+- 分頁列一律顯示，有 **＋** 新分頁按鈕、每個分頁有 **×** 關閉按鈕，按中鍵也可以關閉
+- **重新命名分頁**：在分頁上按兩下、分頁右鍵選單或 `Ctrl+Shift+R`；名稱可以用 zhterm 的輸入法打中文
+- 預設名稱為「終端機 1」等，程式設定標題後顯示程式的標題
+- 分頁中還有程式在執行時，關閉分頁或視窗前先確認
+
+設定：
+
+- **設定視窗**（狀態列的 ⚙、右鍵選單或 `Ctrl+Shift+P`）：字型與大小、配色、文字與背景顏色、
+  游標形狀與閃爍、視窗大小、分頁列、捲動緩衝行數、自動捲動、Shell、響鈴、選取時自動複製、關閉前確認、
+  系統輸入功能、輸入法各項選項，以及所有快捷鍵
+- 快捷鍵可以自訂（設定檔 `[shortcuts]` 區段）
+- 新增設定：`cursor_shape`、`cursor_blink`、`audible_bell`、`scroll_on_output`、`scroll_on_keystroke`、
+  `copy_on_select`、`always_show_tabs`、`confirm_close`、`chinese_punctuation_without_ctrl`；
+  移除 `full_width_punctuation`
+
+其他：
+
+- **修正：ChipAgents 等程式「只按 `Shift+Ctrl`」的快捷鍵沒有作用**：這類快捷鍵不會送出字元，程式直接向 X 查詢鍵盤狀態，
+  再用環境變數 `WINDOWID` 確認焦點在自己的終端機上。zhterm 原本沒有設定 `WINDOWID`；現在與 MATE Terminal、xterm 相同。
+  給程式的環境變數也改成與 MATE Terminal 一致（不再設定 `TERM_PROGRAM=zhterm`；原本沒有 `GTK_IM_MODULE` 時不帶這個變數）
+- csh／tcsh：設定檔用 `setenv LANG C`／`setenv LC_ALL C` 時，tcsh 打中文會變成亂碼（tcsh 本身的行為）。
+  zhterm 啟動時與 `zhterm --check` 會提醒加上 `setenv LC_CTYPE en_US.UTF-8`；README 新增「使用 csh／tcsh」說明
+- 設定中的 Shell 可以帶參數（例如 `/bin/tcsh -l`）；Shell 或 `-e` 的指令不存在時，顯示錯誤訊息而不是直接關閉
+- 新增 `zhterm --debug-keys`：顯示每個按鍵的處理過程，用來排查快捷鍵問題
+- 修正：在 zsh、tcsh 下執行 `make install PREFIX=~/.local`，或寫成 `PREFIX="~/.local"` 時，
+  `~` 沒有被展開，執行 `zhterm` 出現 `can't open file '~/.local/lib/zhterm/zhterm-run.py'`，
+  應用程式選單的「中文終端機」也開不起來。Makefile 現在會自行展開 `~`，並把 `PREFIX` 轉成絕對路徑。
+
 ## 1.2.1
 
 - **中文模式只輸入中文**：Caps Lock 開著或按 `Shift` 打的大寫字母，照樣當成注音／拼音／倉頡的按鍵，不再輸出英文字母
