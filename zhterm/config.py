@@ -16,8 +16,8 @@ SHORTCUTS = [
     ('new_tab', '新分頁', '<Control><Shift>t'),
     ('close_tab', '關閉分頁', '<Control><Shift>w'),
     ('new_window', '新視窗', '<Control><Shift>n'),
-    ('next_tab', '下一個分頁', '<Control>Tab'),
-    ('prev_tab', '上一個分頁', '<Control><Shift>Tab'),
+    ('next_tab', '下一個分頁', '<Control>Page_Down'),
+    ('prev_tab', '上一個分頁', '<Control>Page_Up'),
     ('rename_tab', '重新命名分頁', '<Control><Shift>r'),
     ('zoom_in', '放大字型', '<Control>plus <Control>equal <Control>KP_Add'),
     ('zoom_out', '縮小字型', '<Control>KP_Subtract'),
@@ -26,6 +26,13 @@ SHORTCUTS = [
     ('toggle_width', '切換全形／半形', '<Shift>space'),
     ('cycle_scheme', '切換輸入法（注音／拼音／倉頡）', '<Control><Shift>space'),
 ]
+
+# 1.3.0 的預設值：Ctrl+Shift+Tab 在一般終端機送出的內容與 Shift+Tab 相同（Claude Code 等用來切換 mode），
+# 不應被拿去切換分頁。設定檔中仍是舊預設值時（用 1.3.0 的設定視窗存過），自動改成新的預設值（與 MATE Terminal 相同）
+OLD_SHORTCUT_DEFAULTS = {
+    'next_tab': '<Control>Tab',
+    'prev_tab': '<Control><Shift>Tab',
+}
 
 # (區段, 名稱, 型別, 預設值, 說明)；型別：str、int:最小:最大、bool、choice:選項|…、order
 OPTIONS = [
@@ -135,6 +142,10 @@ class Config(object):
             if section == 'terminal' and key == 'font' and not value:
                 value = default
             setattr(self, attr_name(section, key), value)
+        defaults = dict((key, default) for (key, _label, default) in SHORTCUTS)
+        for key, old in OLD_SHORTCUT_DEFAULTS.items():
+            if getattr(self, 'shortcut_' + key) == old:
+                setattr(self, 'shortcut_' + key, defaults[key])
 
     def ime_options(self):
         return {'page_size': self.page_size, 'max_syllables': self.max_syllables, 'associated': self.associated,

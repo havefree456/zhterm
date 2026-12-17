@@ -1,5 +1,18 @@
 # 變更記錄
 
+## 1.3.1
+
+- **修正：透過遠端桌面（VNC 等）操作時，`Shift+Tab` 沒有作用，而且輸入法會「閃一下」（切換兩次中／英）**：
+  遠端桌面送出 `Shift+Tab` 時，會在同一瞬間「放開 Shift、按下 Tab、再按回 Shift」，程式收到的是沒有 Shift 的 Tab
+  （MATE Terminal 也一樣），zhterm 還把自動放開與按回的 Shift 當成單按 Shift。現在 zhterm 會辨識這種情況：
+  不切換中／英，並把那個 Tab 還原成 `Shift+Tab`，Claude Code 等命令列工具可以用 `Shift+Tab` 切換 mode。
+  另外，其他鍵還按著時按下的 Shift 不算單按
+- **修正：Claude Code 等命令列工具的 mode 切換（`Shift+Tab`）在開了兩個以上分頁時常常沒反應**：
+  一般終端機中 `Ctrl+Shift+Tab` 送出的內容與 `Shift+Tab` 相同，但 1.3.0 把 `Ctrl+Shift+Tab`、`Ctrl+Tab` 拿來切換分頁，
+  只有一個分頁時才交給程式。切換分頁改為與 MATE Terminal 相同的 `Ctrl+PageUp`／`Ctrl+PageDown`
+  （只有一個分頁時照常交給程式），`Ctrl+Tab`、`Ctrl+Shift+Tab` 一律交給程式。
+  用 1.3.0 的設定視窗存過設定的，舊的預設值會自動改成新的預設值。
+
 ## 1.3.0
 
 組字區與符號規則比照 Windows 11 微軟注音實測結果：

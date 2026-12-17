@@ -30,19 +30,19 @@ RHEL 8 GNOME 桌面環境預設就有以下元件（gnome-terminal 也是用同�
 
 ## 安裝
 
-從 [Releases](https://github.com/havefree456/zhterm/releases) 下載 `zhterm-1.3.0.zip`，
+從 [Releases](https://github.com/havefree456/zhterm/releases) 下載 `zhterm-1.3.1.zip`，
 複製到 RHEL 機器上解壓：
 
 ```bash
-unzip zhterm-1.3.0.zip
+unzip zhterm-1.3.1.zip
 # 沒有 unzip 指令時，可用系統內建的 Python 解壓：
-# /usr/libexec/platform-python -m zipfile -e zhterm-1.3.0.zip .
+# /usr/libexec/platform-python -m zipfile -e zhterm-1.3.1.zip .
 ```
 
 然後：
 
 ```bash
-cd zhterm-1.3.0
+cd zhterm-1.3.1
 make check                      # 檢查執行環境並執行測試
 
 make install PREFIX=~/.local    # 只安裝給自己，不需要 root
@@ -220,7 +220,7 @@ RHEL 的 `csh` 就是 tcsh，zhterm 可以直接使用（新分頁沿用目前�
 - 分頁列右邊的 **＋** 或 `Ctrl+Shift+T` 開新分頁；分頁上的 **×**、按中鍵或 `Ctrl+Shift+W` 關閉
 - **在分頁上按兩下**、分頁的右鍵選單或 `Ctrl+Shift+R` **重新命名**；名稱可以用 zhterm 的輸入法打中文，
   留空則恢復使用程式設定的標題
-- `Ctrl+Tab` / `Ctrl+Shift+Tab` 切換分頁（只有一個分頁時照常交給程式），也可以拖曳分頁調整順序
+- `Ctrl+PageUp` / `Ctrl+PageDown` 切換分頁（與 MATE Terminal 相同；只有一個分頁時照常交給程式），也可以拖曳分頁調整順序
 - 分頁中還有程式在執行（例如 `sleep`、`vim`）時，關閉分頁或視窗前會先確認（可在設定中關閉）
 
 ## 設定
@@ -247,7 +247,7 @@ RHEL 的 `csh` 就是 tcsh，zhterm 可以直接使用（新分頁沿用目前�
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | 複製／貼上 |
 | `Ctrl+Shift+T` / `Ctrl+Shift+W` | 新分頁／關閉分頁 |
 | `Ctrl+Shift+N` | 新視窗 |
-| `Ctrl+Tab` / `Ctrl+Shift+Tab` | 下一個／上一個分頁 |
+| `Ctrl+PageDown` / `Ctrl+PageUp` | 下一個／上一個分頁（只有一個分頁時交給程式） |
 | `Ctrl+Shift+R` | 重新命名分頁 |
 | `Ctrl+=` / `Ctrl+數字鍵盤+` | 放大字型 |
 | `Ctrl+數字鍵盤-` | 縮小字型 |
@@ -265,7 +265,11 @@ RHEL 的 `csh` 就是 tcsh，zhterm 可以直接使用（新分頁沿用目前�
 與 RHEL 的 GNOME Terminal 送出的內容相同。預設快捷鍵只使用「程式本來就分不出差別」的組合：
 例如 `Ctrl+Shift+C` 與 `Ctrl+C` 送給程式的內容相同、`Ctrl+=` 送出的就是 `=`，所以不會讓程式少收到任何快捷鍵。
 
-- `Ctrl+-`／`Ctrl+_`（復原）、`Ctrl+PageUp`／`Ctrl+PageDown` 交給程式。
+- `Ctrl+-`／`Ctrl+_`（復原）交給程式。
+- `Shift+Tab`、`Ctrl+Shift+Tab`、`Ctrl+Tab` 一律交給程式（與 MATE Terminal 相同）。Claude Code 等命令列工具用 `Shift+Tab`
+  切換 mode，一般終端機中 `Ctrl+Shift+Tab` 送出的內容與 `Shift+Tab` 相同，所以兩種按法都可以。
+- 透過遠端桌面（VNC 等）操作時，遠端桌面送出 `Shift+Tab` 的方式會讓程式只收到 Tab（其他終端機也一樣）；
+  zhterm 會辨識這種情況並還原成 `Shift+Tab`，也不會誤判成單按 Shift 而切換中／英。
 - GTK／ibus 的 `Ctrl+Shift+U`（Unicode 輸入）、`Ctrl+Shift+E`（表情符號）會吃掉之後的按鍵，讓程式收不到快捷鍵，
   zhterm 預設關閉這個功能（設定「使用系統的輸入功能」）。
 - `Shift+PageUp`／`Shift+PageDown`／`Shift+Home`／`Shift+End`：一般畫面用來捲動；全螢幕程式（vim、less 等）中交給程式。
@@ -308,7 +312,7 @@ zhterm --debug-keys         # 顯示每個按鍵的處理過程（排查快捷�
 ```bash
 make test     # 單元測試（輸入法引擎、整句轉換、拼音切分、倉頡查詢、符號輸入、設定檔）
 make run      # 不安裝，直接從原始碼執行
-make dist     # 打包成 zhterm-1.3.0.zip
+make dist     # 打包成 zhterm-1.3.1.zip
 ```
 
 ```

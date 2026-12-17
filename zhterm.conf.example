@@ -67,9 +67,9 @@ close_tab = <Control><Shift>w
 # 新視窗
 new_window = <Control><Shift>n
 # 下一個分頁
-next_tab = <Control>Tab
+next_tab = <Control>Page_Down
 # 上一個分頁
-prev_tab = <Control><Shift>Tab
+prev_tab = <Control>Page_Up
 # 重新命名分頁
 rename_tab = <Control><Shift>r
 # 放大字型

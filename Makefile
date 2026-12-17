@@ -9,7 +9,7 @@
 # 純 Python 程式，不需要編譯；執行時需要 RHEL 8 GNOME 桌面內建的
 # python3-gobject、gtk3、vte291（gnome-terminal 也使用這些元件）。
 
-VERSION  := 1.3.0
+VERSION  := 1.3.1
 PREFIX   ?= /usr/local
 # PREFIX=~/.local 在 zsh、tcsh 或加了引號時，~ 不會被 shell 展開；這裡自行展開並轉成絕對路徑，
 # 否則啟動程式與選單捷徑裡會寫入字面上的 ~，執行時找不到檔案

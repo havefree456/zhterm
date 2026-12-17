@@ -488,6 +488,9 @@ class ConfigTest(unittest.TestCase):
         self.assertFalse(cfg.chinese_punctuation_without_ctrl)
         self.assertEqual(cfg.shortcuts()['copy'], ['<Control><Shift>c'])
         self.assertEqual(cfg.shortcuts()['zoom_in'], ['<Control>plus', '<Control>equal', '<Control>KP_Add'])
+        # 切換分頁與 MATE Terminal 相同；Ctrl+Tab、Ctrl+Shift+Tab 交給程式（Ctrl+Shift+Tab 與 Shift+Tab 相同）
+        self.assertEqual(cfg.shortcuts()['next_tab'], ['<Control>Page_Down'])
+        self.assertEqual(cfg.shortcuts()['prev_tab'], ['<Control>Page_Up'])
         self.assertEqual(cfg.cursor_shape, 'block')
         self.assertTrue(cfg.always_show_tabs)
         path = os.path.join(d, 'zhterm.conf')
@@ -519,6 +522,18 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(again.cycle_order, ['cangjie', 'zhuyin'])
         self.assertTrue(again.associated)
         self.assertEqual(again.background, '#000000')
+        # 1.3.0 設定視窗存下的舊預設值：自動改成新的預設值；使用者自訂的值保留
+        nl = chr(10)
+        with io.open(path, 'w', encoding='utf-8') as f:
+            f.write(u'[shortcuts]' + nl + u'next_tab = <Control>Tab' + nl + u'prev_tab = <Control><Shift>Tab' + nl)
+        old = Config(path)
+        self.assertEqual(old.shortcuts()['next_tab'], ['<Control>Page_Down'])
+        self.assertEqual(old.shortcuts()['prev_tab'], ['<Control>Page_Up'])
+        with io.open(path, 'w', encoding='utf-8') as f:
+            f.write(u'[shortcuts]' + nl + u'next_tab = <Alt>Right' + nl + u'prev_tab =' + nl)
+        custom = Config(path)
+        self.assertEqual(custom.shortcuts()['next_tab'], ['<Alt>Right'])
+        self.assertEqual(custom.shortcuts()['prev_tab'], [])
         # cycle_order 空白或無效：使用預設順序（不會當掉）
         for bad in ('', 'off', 'xyz'):
             with io.open(path, 'w', encoding='utf-8') as f:

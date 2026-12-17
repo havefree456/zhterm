@@ -134,6 +134,12 @@ SHIFT_KEYS = ('Shift_L', 'Shift_R')
 MODIFIER_KEYS = ('Control_L', 'Control_R', 'Alt_L', 'Alt_R', 'Super_L', 'Super_R', 'Meta_L', 'Meta_R',
                  'ISO_Level3_Shift', 'Caps_Lock', 'Num_Lock', 'ISO_Next_Group', 'ISO_Prev_Group')
 SHIFT_TAP_MS = 1000   # 按住 Shift 超過這個時間才放開，不算「單按」
+# 遠端桌面（VNC 等）送出 Shift+Tab 時，會在同一瞬間「放開 Shift、按下 Tab、再按回 Shift」，
+# 程式收到的是沒有 Shift 的 Tab。Shift 放開後這麼短的時間內就有按鍵按下，人手做不到，視為遠端桌面自動放開的 Shift
+# 特徵是「Shift 放開 → Tab 按下 → Shift 立刻按回」都在幾毫秒內，其中「立刻按回」是人手做不到的
+FAKE_SHIFT_MS = 10    # Shift 放開到 Tab 按下、Tab 按下到 Shift 按回，都在這個時間內
+FAKE_SHIFT_WAIT_MS = 25   # Tab 在可疑時間內按下時，等待 Shift 按回的時間
+TAP_CONFIRM_MS = 60   # 單按 Shift 放開後等這麼久沒有按鍵，才切換中／英（有按鍵時在按鍵前切換）
 
 # Tango 調色盤（與 GNOME Terminal 預設相近）
 PALETTE = [
@@ -219,7 +225,7 @@ def match_shortcut(table, event):
             return action
     if mods & Gdk.ModifierType.SHIFT_MASK and _is_symbol(keyval):
         # Shift 產生的符號（例如 Ctrl+Shift+= 產生 plus）可以用不含 Shift 的寫法（<Control>plus）；
-        # 只適用於可見符號，Tab 等功能鍵不適用（否則清除「上一個分頁」後，Ctrl+Shift+Tab 會被當成 Ctrl+Tab）
+        # 只適用於可見符號，Tab 等功能鍵不適用（否則 Ctrl+Shift+Tab 可能被當成 Ctrl+Tab 的快捷鍵）
         rest = mods & ~Gdk.ModifierType.SHIFT_MASK
         for key, m, action in table:
             if key == keyval and m == rest:
@@ -461,6 +467,11 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         self.last_char = ''
         self.compose_page = None
         self._shift_tap = None
+        self._shift_up_time = None   # 上次放開 Shift 的時間
+        self._tap_pending = None     # 單按 Shift 放開後、等待確認的 (分頁, 計時器)
+        self._keys_down = set()      # 目前按著的一般按鍵（硬體碼）
+        self._deferred_tab = None    # 可能是遠端桌面 Shift+Tab 的 Tab：(終端機, 分頁, 事件, 計時器, 時間, 硬體碼)
+        self._replaying = False
         self._render_pending = False
         self._closing = False
         self.ime_target = None   # 重新命名分頁時：輸入法組好的字送進這個輸入框，而不是終端機
@@ -506,6 +517,8 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         self._message_timer = None
 
         self.connect('delete-event', self._on_delete)
+        # 失去焦點時，按鍵的放開事件可能送到別的視窗：清除「按著的按鍵」紀錄
+        self.connect('focus-out-event', lambda *a: self._keys_down.clear())
         self.realize()   # 先建立 X 視窗，才能把 WINDOWID 告訴分頁中的程式
         self.apply_config()
         self.add_tab(argv, cwd)
@@ -823,6 +836,30 @@ class ZhTermWindow(Gtk.ApplicationWindow):
     # 按鍵
     # ------------------------------------------------------------------
     def _on_key(self, term, event, page):
+        name = Gdk.keyval_name(event.keyval) or ''
+        if not self._replaying:
+            if name in SHIFT_KEYS:
+                if (self._deferred_tab is not None
+                        and ((event.time - self._deferred_tab[4]) & 0xffffffff) <= FAKE_SHIFT_MS):
+                    # Tab 按下後 Shift 立刻按回：遠端桌面送出的 Shift+Tab。剛才放開 Shift 不是單按
+                    self._cancel_tap()
+                    self._release_deferred_tab(shifted=True)
+                elif self._tap_pending is not None:
+                    self._confirm_tap()          # 連按兩下 Shift：第一下先切換
+            elif name not in MODIFIER_KEYS:
+                self._keys_down.add(event.hardware_keycode)
+                if (name == 'Tab' and self._tap_pending is not None and self._deferred_tab is None
+                        and not event.state & Gdk.ModifierType.SHIFT_MASK
+                        and self._shift_up_time is not None
+                        and ((event.time - self._shift_up_time) & 0xffffffff) <= FAKE_SHIFT_MS):
+                    # Shift 放開後立刻按下 Tab：可能是遠端桌面送出的 Shift+Tab，等一下看 Shift 會不會按回
+                    timer = GLib.timeout_add(FAKE_SHIFT_WAIT_MS, self._release_deferred_tab, False, True)
+                    self._deferred_tab = (term, page, event.copy(), timer, event.time, event.hardware_keycode)
+                    return True
+                if self._deferred_tab is not None:
+                    self._release_deferred_tab(shifted=False)
+                if self._tap_pending is not None:
+                    self._confirm_tap()          # 單按 Shift 後接著打字：先切換再處理這個按鍵
         handled = self._handle_key(term, event, page)
         if DEBUG['keys']:
             debug('按下 %s → %s（模式：%s）' % (describe_key(event), 'zhterm 處理' if handled else '交給 VTE／程式', self.mode))
@@ -835,9 +872,10 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         sup = bool(state & (Gdk.ModifierType.SUPER_MASK | Gdk.ModifierType.META_MASK))
         name = Gdk.keyval_name(event.keyval) or ''
 
-        # 單按 Shift（按下後沒有按其他鍵就放開）切換中／英：在 key-release 判斷
+        # 單按 Shift（按下後沒有按其他鍵就放開）切換中／英：在 key-release 判斷。
+        # 其他鍵還按著時按下的 Shift（例如遠端桌面在 Tab 後自動按回的 Shift）不算
         if name in SHIFT_KEYS:
-            self._shift_tap = event.time if not (ctrl or alt or sup) else None
+            self._shift_tap = event.time if not (ctrl or alt or sup or self._keys_down) else None
             return False
         self._shift_tap = None
         if name in MODIFIER_KEYS:
@@ -929,11 +967,59 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         name = Gdk.keyval_name(event.keyval) or ''
         if DEBUG['keys']:
             debug('放開 %s（單按 Shift 計時：%s）' % (describe_key(event), self._shift_tap))
-        if name in SHIFT_KEYS and self._shift_tap is not None:
+        if name not in SHIFT_KEYS:
+            if self._deferred_tab is not None and self._deferred_tab[5] == event.hardware_keycode:
+                self._release_deferred_tab(shifted=False)   # Tab 很快就放開：不是遠端桌面的 Shift+Tab
+            self._keys_down.discard(event.hardware_keycode)
+            return False
+        self._shift_up_time = event.time
+        if self._shift_tap is not None:
             elapsed = (event.time - self._shift_tap) & 0xffffffff
             self._shift_tap = None
-            if self.cfg.shift_toggle and elapsed <= SHIFT_TAP_MS:
-                self.toggle_chinese(page)
+            if self.cfg.shift_toggle and elapsed <= SHIFT_TAP_MS and not self._keys_down:
+                # 稍等確認：遠端桌面自動放開 Shift 時，馬上會有按鍵按下（見 _on_key）
+                self._cancel_tap(quiet=True)
+                self._tap_pending = (page, GLib.timeout_add(TAP_CONFIRM_MS, self._confirm_tap, True))
+        return False
+
+    def _confirm_tap(self, from_timer=False):
+        """單按 Shift 確認：切換中／英"""
+        pending, self._tap_pending = self._tap_pending, None
+        if pending is not None:
+            if not from_timer:
+                GLib.source_remove(pending[1])
+            self.toggle_chinese(pending[0])
+        return False
+
+    def _cancel_tap(self, quiet=False):
+        pending, self._tap_pending = self._tap_pending, None
+        if pending is not None:
+            GLib.source_remove(pending[1])
+            if DEBUG['keys'] and not quiet:
+                debug('遠端桌面自動放開的 Shift：不切換中／英')
+
+    def _release_deferred_tab(self, shifted, from_timer=False):
+        """處理暫緩的 Tab：shifted 為 True 時當成 Shift+Tab（遠端桌面），否則為單按 Shift 後的一般 Tab"""
+        deferred, self._deferred_tab = self._deferred_tab, None
+        if deferred is None:
+            return False
+        term, page, event, timer = deferred[:4]
+        if not from_timer:
+            GLib.source_remove(timer)
+        if shifted:
+            event.key.keyval = Gdk.KEY_ISO_Left_Tab
+            event.key.state = event.key.state | Gdk.ModifierType.SHIFT_MASK
+            if DEBUG['keys']:
+                debug('遠端桌面送出的 Shift+Tab：Tab 還原成 Shift+Tab')
+        elif self._tap_pending is not None:
+            self._confirm_tap()
+        # 重新送出這個按鍵（經過輸入法與 VTE 的一般處理）
+        self._replaying = True
+        try:
+            if term.get_realized():
+                term.event(event)
+        finally:
+            self._replaying = False
         return False
 
     def _run_action(self, action, page):
