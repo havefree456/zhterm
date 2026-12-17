@@ -13,6 +13,9 @@ sys.path.insert(0, ROOT)
 from zhterm.ime import Engine, UserModel, default_options  # noqa: E402
 from zhterm.ime.dictionary import walk  # noqa: E402
 from zhterm.ime.zhuyin import LAYOUT, TONES  # noqa: E402
+from zhterm.keystate import (  # noqa: E402
+    FAKE_SHIFT_GAP_MS, FAKE_SHIFT_WAIT_MS, SHIFT_TAP_MS, TAP_CONFIRM_MS, ShiftKeyTracker,
+)
 
 ENGINE = Engine(os.path.join(ROOT, 'data'))
 
@@ -116,6 +119,10 @@ class ZhuyinTest(unittest.TestCase):
         type_keys(s, '{Backspace}')
         self.assertEqual(s.syllables, ['ㄨㄣˊ'])
         self.assertEqual(type_keys(s, '{Enter}'), '文')
+        # 游標停在句中打未完成注音時，送出順序須與畫面一致
+        type_keys(s, '5j/ jp6{Left}su')
+        self.assertEqual(s.view()['preedit'], '中ㄋㄧ文')
+        self.assertEqual(type_keys(s, '{Enter}'), '中ㄋㄧ文')
 
     def test_learning(self):
         user = UserModel()
@@ -176,6 +183,14 @@ class MicrosoftBehaviourTest(unittest.TestCase):
         self.assertEqual(s.view()['preedit'], items[2])
         type_keys(s, '{Escape}')
 
+    def test_up_in_middle_of_phrase_changes_on_first_press(self):
+        s = make('zhuyin')
+        type_keys(s, '5j/ jp6{Left}')
+        self.assertEqual(s.view()['preedit'], '中文')
+        type_keys(s, '{Up}')
+        self.assertNotEqual(s.view()['preedit'], '中文')
+        type_keys(s, '{Escape}')
+
     def test_candidates_follow_cursor_and_cursor_advances(self):
         s = make('zhuyin')
         type_keys(s, '5j/ jp6{Home}{Down}')
@@ -212,6 +227,21 @@ class MicrosoftBehaviourTest(unittest.TestCase):
         self.assertIsNone(s.view()['candidates'])
         self.assertEqual(s.view()['preedit'], first['phrase'])
         self.assertEqual(type_keys(s, '{Enter}'), first['phrase'])
+
+    def test_associated_tab_expand_and_overflow(self):
+        opts = default_options()
+        opts['associated'] = True
+        opts['max_syllables'] = 4
+        s = ENGINE.create('zhuyin', UserModel(), opts)
+        type_keys(s, '5j/ jp6su3cl3{Down}{Enter}')
+        self.assertEqual(s.view()['candidates']['kind'], 'assoc')
+        type_keys(s, '{Tab}')
+        self.assertTrue(s.view()['candidates']['expanded'])
+        type_keys(s, '{Down}')
+        out = type_keys(s, '!')
+        self.assertLessEqual(len(s.syllables), 4)
+        out += type_keys(s, '{Enter}')
+        self.assertTrue(out.startswith('中文你好'))
 
     def test_associated_off_by_default(self):
         s = make('zhuyin')
@@ -302,6 +332,30 @@ class PinyinTest(unittest.TestCase):
         type_keys(s, '{Escape}')
         self.assertEqual(type_keys(s, 'lvse {Enter}'), '綠色')
 
+    def test_tab_expand_and_raw_limit(self):
+        s = make('pinyin')
+        type_keys(s, 'zhong')
+        self.assertFalse(s.view()['candidates']['expanded'])
+        self.assertEqual(type_keys(s, '{Tab}'), '')
+        self.assertTrue(s.view()['candidates']['expanded'])
+        idx_before = s.cand.index
+        type_keys(s, '{Down}')
+        self.assertGreater(s.cand.index, idx_before)
+        # 沒有候選詞時（已選完字、raw 為空），Tab 送出組字區並透傳
+        expected = s.cand.current()['text'] + '<Tab>'
+        self.assertEqual(type_keys(s, ' {Tab}'), expected)
+        s.reset()
+        # 音節數上限（MAX_SEGS = 20）
+        for _ in range(20):
+            self.assertFalse(s.handle(('char', 'z', '')).get('bell'))
+        self.assertTrue(s.handle(('char', 'z', '')).get('bell'))
+        # 字母數上限（MAX_RAW = 60）
+        s.reset()
+        for ch in 'zhuang' * 10:
+            self.assertFalse(s.handle(('char', ch, '')).get('bell'))
+        self.assertTrue(s.handle(('char', 'z', '')).get('bell'))
+        s.reset()
+
 
 class CangjieTest(unittest.TestCase):
     def test_basic(self):
@@ -318,6 +372,24 @@ class CangjieTest(unittest.TestCase):
         type_keys(s, 'hqi ')
         type_keys(s, '{Backspace}')
         self.assertFalse(s.is_composing())
+
+    def test_tab_expand_and_flush(self):
+        s = make('cangjie')
+        type_keys(s, 'a')
+        self.assertFalse(s.view()['candidates']['expanded'])
+        self.assertEqual(type_keys(s, '{Tab}'), '')
+        self.assertTrue(s.view()['candidates']['expanded'])
+        idx_before = s.cand.index
+        type_keys(s, '{Down}')
+        self.assertGreater(s.cand.index, idx_before)
+        # 選完字（code 為空）或無候選字（zzzzz）時，Tab 送出並透傳
+        expected = s.cand.current()['text'] + '<Tab>'
+        self.assertEqual(type_keys(s, ' {Tab}'), expected)
+        s.reset()
+        type_keys(s, 'hqi ')
+        self.assertEqual(type_keys(s, '{Tab}'), '我<Tab>')
+        type_keys(s, 'zzzzz')
+        self.assertEqual(type_keys(s, '{Tab}'), '<Tab>')
 
 
 class PunctuationTest(unittest.TestCase):
@@ -539,10 +611,41 @@ class ConfigTest(unittest.TestCase):
             with io.open(path, 'w', encoding='utf-8') as f:
                 f.write(u'[ime]\ncycle_order = %s\n' % bad)
             self.assertEqual(Config(path).cycle_order, ['zhuyin', 'pinyin', 'cangjie'], bad)
+        # v2 設定檔允許使用者手動設回 Ctrl+Tab / Ctrl+Shift+Tab，不會被舊版遷移覆寫
+        v2 = Config(os.path.join(d, 'v2.conf'))
+        v2.shortcut_next_tab = '<Control>Tab'
+        v2.shortcut_prev_tab = '<Control><Shift>Tab'
+        v2.save()
+        v2_reloaded = Config(v2.path)
+        self.assertEqual(v2_reloaded.shortcuts()['next_tab'], ['<Control>Tab'])
+        self.assertEqual(v2_reloaded.shortcuts()['prev_tab'], ['<Control><Shift>Tab'])
+        # 損壞或編碼錯誤的設定檔：改用預設值並紀錄錯誤訊息（不會當掉）
+        bad_ini = os.path.join(d, 'broken.conf')
+        with io.open(bad_ini, 'w', encoding='utf-8') as f:
+            f.write(u'[broken\nnot_an_ini')
+        broken = Config(bad_ini)
+        self.assertTrue(broken.load_error)
+        self.assertEqual(broken.cycle_order, ['zhuyin', 'pinyin', 'cangjie'])
+        bad_utf8 = os.path.join(d, 'bad_utf8.conf')
+        with open(bad_utf8, 'wb') as f:
+            f.write(b'\xff\xfe[terminal]\n')
+        self.assertTrue(Config(bad_utf8).load_error)
         store = UserDictStore(os.path.join(d, 'sub', 'userdict.json'))
         self.assertEqual(store.load(), {})
         store.save({'zhuyin:ㄓㄨㄥ': ['終']})
         self.assertEqual(store.load(), {'zhuyin:ㄓㄨㄥ': ['終']})
+        # 損壞的 userdict.json 內容（null／數字／字串／混合清單）：載入時自動過濾，選字不當掉
+        bad_ud = os.path.join(d, 'bad_userdict.json')
+        with io.open(bad_ud, 'w', encoding='utf-8') as f:
+            f.write(u'{"a": null, "b": 123, "c": "str", "d": ["字", 1, null, "詞"]}')
+        bad_store = UserDictStore(bad_ud)
+        loaded_ud = bad_store.load()
+        self.assertEqual(loaded_ud, {'d': ['字', '詞']})
+        um = UserModel({'a': None, 'b': 'bad', 'c': ['好', 9]})
+        um.pick('a', '新')
+        um.pick('c', '棒')
+        self.assertEqual(um.preferred('a'), ['新'])
+        self.assertEqual(um.preferred('c'), ['棒', '好'])
 
 
 class ChineseOnlyTest(unittest.TestCase):
@@ -592,6 +695,10 @@ class ShellCheckTest(unittest.TestCase):
         self.assertIn('目前的環境變數', self.check({}, environ={'LANG': 'C'}))
         self.assertIn('LC_ALL', self.check({}, environ={'LANG': 'en_US.UTF-8', 'LC_ALL': 'C'}))
         self.assertIn('LANG', self.check({}, environ={}))
+        # 有 ~/.tcshrc 時應提示修改 ~/.tcshrc 而非 ~/.cshrc
+        tcshrc_msg = self.check({'.tcshrc': 'setenv LANG C' + nl})
+        self.assertIn('~/.tcshrc', tcshrc_msg)
+        self.assertNotIn('~/.cshrc', tcshrc_msg)
 
     def test_no_problem(self):
         nl = chr(10)
@@ -603,6 +710,253 @@ class ShellCheckTest(unittest.TestCase):
         self.assertIsNone(self.check({'.cshrc': 'setenv LC_CTYPE en_US.UTF-8' + nl}, environ={'LANG': 'C'}))
         # 有 ~/.tcshrc 時 tcsh 不讀 ~/.cshrc
         self.assertIsNone(self.check({'.tcshrc': 'set prompt="%% "' + nl, '.cshrc': 'setenv LANG C' + nl}))
+        # unsetenv LC_ALL 後加上 LC_CTYPE UTF-8 應視為正常
+        self.assertIsNone(self.check(
+            {'.cshrc': 'unsetenv LC_ALL' + nl + 'setenv LC_CTYPE en_US.UTF-8' + nl},
+            environ={'LC_ALL': 'C'},
+        ))
+
+
+class _FakeClock(object):
+    """單元測試用的虛擬計時器排程"""
+
+    def __init__(self):
+        self.now = 1000
+        self.next_id = 1
+        self.timers = {}   # id -> (due, cb)
+
+    def schedule(self, ms, cb):
+        tid = self.next_id
+        self.next_id += 1
+        self.timers[tid] = (self.now + ms, cb)
+        return tid
+
+    def cancel(self, tid):
+        self.timers.pop(tid, None)
+
+    def advance(self, ms):
+        target = self.now + ms
+        while True:
+            due_items = [(t, tid, cb) for tid, (t, cb) in self.timers.items() if t <= target]
+            if not due_items:
+                break
+            due_items.sort()
+            t, tid, cb = due_items[0]
+            self.now = t
+            self.timers.pop(tid, None)
+            cb()
+        self.now = target
+
+
+class ShiftKeyTrackerTest(unittest.TestCase):
+    """單按 Shift 切換與 Windows 遠端連線 Shift+按鍵還原狀態機測試"""
+
+    def setUp(self):
+        self.clock = _FakeClock()
+        self.toggles = []
+        self.replays = []
+        self.tracker = ShiftKeyTracker(
+            schedule=self.clock.schedule,
+            cancel=self.clock.cancel,
+            on_toggle=lambda page: self.toggles.append(page),
+            on_replay=lambda w, p, ev, shifted, name: self.replays.append((w, p, ev, shifted, name)),
+        )
+        self.widget = 'term1'
+        self.page = 'page1'
+
+    def press(self, name, keycode, shifted=False, other_mod=False, shift_toggle=True):
+        return self.tracker.on_key_press(
+            name, keycode, self.clock.now, shifted, other_mod,
+            self.widget, self.page, lambda: ('ev', name, keycode), shift_toggle,
+        )
+
+    def release(self, name, keycode, shift_toggle=True):
+        self.tracker.on_key_release(name, keycode, self.clock.now, self.page, shift_toggle)
+
+    def remote_shift_key(self, name='Tab', keycode=23, gap=5, wait=5, other_mod=False,
+                         shift_toggle=True, release_key_first=False):
+        self.release('Shift_L', 50, shift_toggle=shift_toggle)
+        self.clock.advance(gap)
+        deferred = self.press(name, keycode, shifted=False, other_mod=other_mod, shift_toggle=shift_toggle)
+        self.assertTrue(deferred)
+        if release_key_first:
+            self.clock.advance(2)
+            self.release(name, keycode, shift_toggle=shift_toggle)
+        self.clock.advance(wait)
+        self.press('Shift_L', 50, shifted=False, other_mod=other_mod, shift_toggle=shift_toggle)
+
+    def test_remote_shift_tab_single_and_repeated(self):
+        self.press('Shift_L', 50)
+        self.clock.advance(50)
+        self.remote_shift_key('Tab', 23)
+        self.clock.advance(5)
+        self.release('Tab', 23)
+        self.clock.advance(80)
+        # 按住 Shift 連續按第二次與第三次 Tab，全都應還原成 Shift+Tab 且不誤切
+        self.remote_shift_key('Tab', 23)
+        self.clock.advance(5)
+        self.release('Tab', 23)
+        self.remote_shift_key('Tab', 23)
+        self.clock.advance(5)
+        self.release('Tab', 23)
+        self.clock.advance(30)
+        self.release('Shift_L', 50)
+        self.clock.advance(TAP_CONFIRM_MS + 10)
+        self.assertEqual(self.toggles, [])
+        self.assertEqual([(r[3], r[4]) for r in self.replays], [(True, 'Tab')] * 3)
+
+    def test_remote_shift_tab_with_shift_toggle_disabled(self):
+        self.press('Shift_L', 50, shift_toggle=False)
+        self.clock.advance(20)
+        self.remote_shift_key('Tab', 23, shift_toggle=False)
+        self.release('Tab', 23, shift_toggle=False)
+        self.release('Shift_L', 50, shift_toggle=False)
+        self.clock.advance(100)
+        self.assertEqual(self.toggles, [])
+        self.assertEqual([(r[3], r[4]) for r in self.replays], [(True, 'Tab')])
+
+    def test_remote_shift_tab_after_long_hold_and_ctrl(self):
+        # 按住 Shift 超過 1 秒後才按 Tab
+        self.press('Shift_L', 50)
+        self.clock.advance(SHIFT_TAP_MS + 200)
+        self.remote_shift_key('Tab', 23)
+        self.release('Tab', 23)
+        self.release('Shift_L', 50)
+        # Ctrl+Shift+Tab
+        self.press('Control_L', 37)
+        self.press('Shift_L', 50, other_mod=True)
+        self.remote_shift_key('Tab', 23, other_mod=True)
+        self.release('Tab', 23)
+        self.release('Shift_L', 50)
+        self.release('Control_L', 37)
+        self.clock.advance(100)
+        self.assertEqual(self.toggles, [])
+        self.assertEqual([(r[3], r[4]) for r in self.replays], [(True, 'Tab'), (True, 'Tab')])
+
+    def test_remote_shift_tab_release_before_reshift_and_jitter(self):
+        self.press('Shift_L', 50)
+        self.clock.advance(10)
+        # Shift up -> +20ms -> Tab down -> Tab up -> +30ms -> Shift down
+        self.remote_shift_key('Tab', 23, gap=20, wait=30, release_key_first=True)
+        self.release('Shift_L', 50)
+        self.clock.advance(100)
+        self.assertEqual(self.toggles, [])
+        self.assertEqual([(r[3], r[4]) for r in self.replays], [(True, 'Tab')])
+
+    def test_remote_shift_tap_timer_overlap_still_cancels_on_reshift(self):
+        # gap=25ms 時 TAP_CONFIRM_MS(80) - 25 = 55ms；若假設 Shift 在 tap 計時到期後、FAKE_SHIFT_WAIT_MS 內才回來，
+        # 只要在 FAKE_SHIFT_WAIT_MS(40) 內，仍應取消切換並還原 Shift+Tab
+        self.press('Shift_L', 50)
+        self.clock.advance(10)
+        self.release('Shift_L', 50)
+        self.clock.advance(FAKE_SHIFT_GAP_MS)
+        self.assertTrue(self.press('Tab', 23))
+        self.clock.advance(FAKE_SHIFT_WAIT_MS - 5)
+        self.press('Shift_L', 50)
+        self.clock.advance(100)
+        self.assertEqual(self.toggles, [])
+        self.assertEqual([(r[3], r[4]) for r in self.replays], [(True, 'Tab')])
+
+    def test_remote_shift_page_up(self):
+        self.press('Shift_L', 50)
+        self.clock.advance(10)
+        self.remote_shift_key('Page_Up', 112)
+        self.release('Page_Up', 112)
+        self.release('Shift_L', 50)
+        self.clock.advance(100)
+        self.assertEqual(self.toggles, [])
+        self.assertEqual([(r[3], r[4]) for r in self.replays], [(True, 'Page_Up')])
+
+    def test_windows_shift_auto_repeat_does_not_toggle(self):
+        # 1. 長按超過 1 秒期間不斷收到 shifted=True 重複事件：放開時不可誤切
+        self.press('Shift_L', 50, shifted=False)
+        for _ in range(15):
+            self.clock.advance(100)
+            self.press('Shift_L', 50, shifted=True)
+        self.clock.advance(100)
+        self.release('Shift_L', 50)
+        self.clock.advance(100)
+        self.assertEqual(self.toggles, [])
+        # 2. Shift+A 後放開 A、收到重複 Shift 再放開 Shift：不可誤切
+        self.press('Shift_L', 50, shifted=False)
+        self.clock.advance(10)
+        self.press('A', 38, shifted=True)
+        self.clock.advance(10)
+        self.release('A', 38)
+        self.clock.advance(500)
+        self.press('Shift_L', 50, shifted=True)
+        self.clock.advance(50)
+        self.release('Shift_L', 50)
+        self.clock.advance(100)
+        self.assertEqual(self.toggles, [])
+
+    def test_focus_out_no_release_keys_and_discard_keycode(self):
+        # focus-out 清空所有狀態
+        self.press('Shift_L', 50)
+        self.release('Shift_L', 50)
+        self.tracker.reset()
+        self.clock.advance(100)
+        self.assertEqual(self.toggles, [])
+        # Print 不送出 key-release，不可卡住單按 Shift
+        self.press('Print', 107)
+        self.clock.advance(20)
+        self.press('Shift_L', 50)
+        self.clock.advance(20)
+        self.release('Shift_L', 50)
+        self.clock.advance(TAP_CONFIRM_MS)
+        self.assertEqual(self.toggles, ['page1'])
+        # 分頁關閉時 W 的釋放由視窗 discard_keycode 移除後，單按 Shift 仍可運作
+        self.press('W', 25)
+        self.tracker.discard_keycode(25)
+        self.press('Shift_L', 50)
+        self.clock.advance(20)
+        self.release('Shift_L', 50)
+        self.clock.advance(TAP_CONFIRM_MS)
+        self.assertEqual(self.toggles, ['page1', 'page1'])
+
+    def test_normal_single_double_and_fast_typing_after_shift(self):
+        # 單按 Shift 等到期後切換
+        self.press('Shift_L', 50)
+        self.clock.advance(20)
+        self.release('Shift_L', 50)
+        self.clock.advance(TAP_CONFIRM_MS)
+        self.assertEqual(self.toggles, ['page1'])
+        # 連按兩下 Shift 切換兩次
+        self.press('Shift_L', 50)
+        self.release('Shift_L', 50)
+        self.clock.advance(15)
+        self.press('Shift_L', 50)
+        self.release('Shift_L', 50)
+        self.clock.advance(TAP_CONFIRM_MS)
+        self.assertEqual(self.toggles, ['page1', 'page1', 'page1'])
+        # 單按 Shift 後立刻按一般鍵：先確認切換
+        self.press('Shift_L', 50)
+        self.release('Shift_L', 50)
+        self.clock.advance(10)
+        self.press('a', 38)
+        self.release('a', 38)
+        self.assertEqual(len(self.toggles), 4)
+        # 單按 Shift 後立刻按 Tab（沒有 Shift 按回）：確認切換並重播未按 Shift 的 Tab
+        self.press('Shift_L', 50)
+        self.release('Shift_L', 50)
+        self.clock.advance(5)
+        self.assertTrue(self.press('Tab', 23))
+        self.clock.advance(FAKE_SHIFT_WAIT_MS + 1)
+        self.assertEqual(len(self.toggles), 5)
+        self.assertEqual([(r[3], r[4]) for r in self.replays], [(False, 'Tab')])
+
+    def test_both_shifts_pressed_does_not_toggle(self):
+        # 同時按住左右 Shift 再放開其中一顆：不可誤觸單按切換
+        self.press('Shift_L', 50, shifted=False)
+        self.clock.advance(20)
+        self.press('Shift_R', 62, shifted=True)
+        self.clock.advance(20)
+        self.release('Shift_R', 62)
+        self.clock.advance(TAP_CONFIRM_MS)
+        self.assertEqual(self.toggles, [])
+        self.release('Shift_L', 50)
+        self.clock.advance(TAP_CONFIRM_MS)
+        self.assertEqual(self.toggles, [])
 
 
 class WalkTest(unittest.TestCase):

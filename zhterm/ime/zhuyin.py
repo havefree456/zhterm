@@ -93,7 +93,7 @@ class ZhuyinScheme(SchemeBase):
             if ch in SHIFT_DIGITS:
                 item = self.assoc.pick(SHIFT_DIGITS.index(ch))
                 if item:
-                    self._select_assoc(item)
+                    return self._select_assoc(item)
                 return {}
             if ch == ' ':
                 self.assoc.next_page()
@@ -147,6 +147,19 @@ class ZhuyinScheme(SchemeBase):
             if name == 'Escape':
                 self.assoc = None
                 return {}
+            if name == 'Tab':
+                if self.assoc.expanded:
+                    self.assoc.next_page()
+                else:
+                    self.assoc.expanded = True
+                return {}
+            if self.assoc.expanded:
+                if name == 'Down':
+                    self.assoc.move_row(1)
+                    return {}
+                if name == 'Up':
+                    self.assoc.move_row(-1)
+                    return {}
             if name == 'PageDown':
                 self.assoc.next_page()
                 return {}
@@ -265,15 +278,19 @@ class ZhuyinScheme(SchemeBase):
     def _check_limit(self):
         # 組字區太長時，自動送出最前面的詞
         limit = self._limit()
-        if len(self.syllables) > limit:
-            first = self._walk()[0]
+        out = ''
+        while len(self.syllables) > limit:
+            segs = self._walk()
+            if not segs:
+                break
+            first = segs[0]
             k = first[1]
             self._learn_pins(lambda p: p[1] <= k)
             del self.syllables[:k]
             self.pins = [(s - k, e - k, t, l) for (s, e, t, l) in self.pins if s >= k]
             self.cursor = max(0, self.cursor - k)
-            return {'commit': first[2]}
-        return {}
+            out += first[2]
+        return {'commit': out} if out else {}
 
     def _insert_at(self, k, reading):
         self.syllables.insert(k, reading)
@@ -369,10 +386,17 @@ class ZhuyinScheme(SchemeBase):
         current = next((seg for seg in self._walk() if seg[0] <= t < seg[1]), None)
         idx = -1
         if current is not None:
+            cs, ce, ct = current
             for i, it in enumerate(items):
                 if (it['start'], it['end'], it['text']) == current:
                     idx = i
                     break
+            if idx < 0 and len(ct) == ce - cs:
+                # 游標落在多字詞中間時，先比對目前單字，避免第一下 ↑ 無反應
+                for i, it in enumerate(items):
+                    if cs <= it['start'] and it['end'] <= ce and ct[it['start'] - cs:it['end'] - cs] == it['text']:
+                        idx = i
+                        break
         nxt = items[(idx + 1) % len(items)]
         # 連按 ↑ 會經過很多候選字，送出時才學習最後選定的字
         learn = None if nxt.get('reading') else self._pref_key(nxt['key'])
@@ -397,20 +421,14 @@ class ZhuyinScheme(SchemeBase):
         if self.cursor >= e:
             self.cursor += len(rest)
         self.assoc = None
+        return self._check_limit()
 
     def _learn_pins(self, predicate=lambda p: True):
         for p in self.pins:
             if p[3] and predicate(p):
                 self.user.pick(p[3], p[2])
 
-    def flush(self):
-        """送出目前組字結果（整句轉換），並清空組字區"""
-        text = ''.join(t for (_s, _e, t) in self._walk()) + self.partial_text()
-        self._learn_pins()
-        self.reset()
-        return text
-
-    def view(self):
+    def _split_preedit(self):
         segs = self._walk()
         c = self.cursor
         before = ''
@@ -425,10 +443,21 @@ class ZhuyinScheme(SchemeBase):
                 after += t[c - s:]
             else:
                 before += t
-        p = self.partial_text()
+        return before, self.partial_text(), after
+
+    def flush(self):
+        """送出目前組字結果（整句轉換），並清空組字區"""
+        before, p, after = self._split_preedit()
+        text = before + p + after
+        self._learn_pins()
+        self.reset()
+        return text
+
+    def view(self):
+        before, p, after = self._split_preedit()
         window = self.cand if self.cand is not None else self.assoc
         return {
             'preedit': before + p + after,
-            'caret': None if c == len(self.syllables) else len(before + p),
+            'caret': None if self.cursor == len(self.syllables) else len(before + p),
             'candidates': window.view() if window is not None else None,
         }

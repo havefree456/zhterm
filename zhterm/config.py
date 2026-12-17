@@ -5,8 +5,12 @@ import configparser
 import io
 import json
 import os
+import sys
+
+from .ime.dictionary import sanitize_user_dict
 
 SCHEME_IDS = ('zhuyin', 'pinyin', 'cangjie')
+CONFIG_VERSION = 2
 
 # 終端機與輸入法的快速鍵（GTK 加速鍵格式；同一個功能有多組時以空白分隔，留空表示不使用）
 SHORTCUTS = [
@@ -131,21 +135,34 @@ def _format(kind, value):
 class Config(object):
     def __init__(self, path=None):
         self.path = path or os.path.join(config_dir(), 'zhterm.conf')
+        self.load_error = None
         # 不使用行尾註解：顏色值以 # 開頭（例如 #1e1e1e），會被誤判成註解
         cp = configparser.ConfigParser(interpolation=None)
         if os.path.exists(self.path):
-            with io.open(self.path, encoding='utf-8') as f:
-                cp.read_file(f)
+            try:
+                with io.open(self.path, encoding='utf-8') as f:
+                    cp.read_file(f)
+            except (IOError, OSError, UnicodeDecodeError, configparser.Error) as err:
+                self.load_error = str(err)
+                sys.stderr.write('zhterm: 無法讀取設定檔 %s（改用預設值）：%s\n' % (self.path, err))
+                cp = configparser.ConfigParser(interpolation=None)
         for section, key, kind, default, _doc in OPTIONS:
             raw = cp.get(section, key, fallback=None) if cp.has_section(section) else None
             value = _parse(kind, default if raw is None else raw, _parse(kind, default, None))
             if section == 'terminal' and key == 'font' and not value:
                 value = default
             setattr(self, attr_name(section, key), value)
-        defaults = dict((key, default) for (key, _label, default) in SHORTCUTS)
-        for key, old in OLD_SHORTCUT_DEFAULTS.items():
-            if getattr(self, 'shortcut_' + key) == old:
-                setattr(self, 'shortcut_' + key, defaults[key])
+        version = 1
+        if cp.has_section('meta'):
+            try:
+                version = int(cp.get('meta', 'config_version', fallback='1'))
+            except ValueError:
+                version = 1
+        if version < 2:
+            defaults = dict((key, default) for (key, _label, default) in SHORTCUTS)
+            for key, old in OLD_SHORTCUT_DEFAULTS.items():
+                if getattr(self, 'shortcut_' + key) == old:
+                    setattr(self, 'shortcut_' + key, defaults[key])
 
     def ime_options(self):
         return {'page_size': self.page_size, 'max_syllables': self.max_syllables, 'associated': self.associated,
@@ -169,16 +186,30 @@ class Config(object):
             elif sec == 'shortcuts':
                 out.append(u'# %s\n' % doc)
             out.append(u'%s = %s\n' % (key, _format(kind, getattr(self, attr_name(sec, key)))))
+        out.append(u'\n[meta]\nconfig_version = %d\n' % CONFIG_VERSION)
         return u''.join(out)
 
     def save(self):
-        d = os.path.dirname(self.path)
-        if not os.path.isdir(d):
-            os.makedirs(d)
-        tmp = self.path + '.tmp'
+        _atomic_write(self.path, self.to_ini())
+
+
+def _atomic_write(path, content):
+    """以獨立暫存檔寫入後取代目標檔案，避免多進程同時存檔互蓋。"""
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    tmp = '%s.%d.tmp' % (path, os.getpid())
+    try:
         with io.open(tmp, 'w', encoding='utf-8') as f:
-            f.write(self.to_ini())
-        os.replace(tmp, self.path)
+            f.write(content)
+        os.replace(tmp, path)
+    except Exception:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        raise
 
 
 def default_config_text():
@@ -196,15 +227,9 @@ class UserDictStore(object):
         try:
             with io.open(self.path, encoding='utf-8') as f:
                 data = json.load(f)
-            return data if isinstance(data, dict) else {}
+            return sanitize_user_dict(data)
         except (IOError, OSError, ValueError):
             return {}
 
     def save(self, data):
-        d = os.path.dirname(self.path)
-        if not os.path.isdir(d):
-            os.makedirs(d)
-        tmp = self.path + '.tmp'
-        with io.open(tmp, 'w', encoding='utf-8') as f:
-            f.write(json.dumps(data, ensure_ascii=False))
-        os.replace(tmp, self.path)
+        _atomic_write(self.path, json.dumps(data, ensure_ascii=False))

@@ -316,11 +316,24 @@ def walk(n, lookup, max_span):
     return segs
 
 
+def sanitize_user_dict(data):
+    """清理選字記錄，僅保留字串鍵與非空字串清單。"""
+    if not isinstance(data, dict):
+        return {}
+    out = {}
+    for k, v in data.items():
+        if isinstance(k, str) and isinstance(v, list):
+            items = [x for x in v if isinstance(x, str)]
+            if items:
+                out[k] = items[:5]
+    return out
+
+
 class UserModel(object):
     """選字學習：記錄使用者對某個讀音／字碼選過的字詞（最近使用者優先）"""
 
     def __init__(self, data=None, on_change=None):
-        self.data = data if isinstance(data, dict) else {}
+        self.data = sanitize_user_dict(data)
         self.on_change = on_change or (lambda data: None)
         self.enabled = True
 

@@ -3,7 +3,7 @@
 
 from gi.repository import Gdk, Gtk
 
-from .app import accel_label, rgba as _rgba
+from .app import _event_mods, _is_symbol, _normalize_keyval, accel_label, rgba as _rgba
 from .config import SHORTCUTS
 from .ime import SCHEMES
 
@@ -80,6 +80,17 @@ def _spin(value, lo, hi, step=1):
     return spin
 
 
+def _accel_conflicts(k1, m1, k2, m2):
+    nk1, nk2 = _normalize_keyval(k1), _normalize_keyval(k2)
+    if (Gdk.keyval_to_lower(nk1), m1) == (Gdk.keyval_to_lower(nk2), m2):
+        return True
+    if (m1 & Gdk.ModifierType.SHIFT_MASK) and _is_symbol(nk1) and (nk1, m1 & ~Gdk.ModifierType.SHIFT_MASK) == (nk2, m2):
+        return True
+    if (m2 & Gdk.ModifierType.SHIFT_MASK) and _is_symbol(nk2) and (nk2, m2 & ~Gdk.ModifierType.SHIFT_MASK) == (nk1, m1):
+        return True
+    return False
+
+
 class SettingsDialog(Gtk.Dialog):
     def __init__(self, app, window):
         Gtk.Dialog.__init__(self, title='zhterm 設定', transient_for=window, modal=False)
@@ -126,8 +137,11 @@ class SettingsDialog(Gtk.Dialog):
         self.preset.set_active_id('')
         self.preset.connect('changed', self._on_preset)
         f.field('配色', self.preset)
-        self.fg = Gtk.ColorButton.new_with_rgba(_rgba(cfg.foreground))
-        self.bg = Gtk.ColorButton.new_with_rgba(_rgba(cfg.background))
+        self._syncing_preset = False
+        self.fg = Gtk.ColorButton.new_with_rgba(_rgba(cfg.foreground, '#d4d4d4'))
+        self.bg = Gtk.ColorButton.new_with_rgba(_rgba(cfg.background, '#1e1e1e'))
+        self.fg.connect('color-set', self._on_color_set)
+        self.bg.connect('color-set', self._on_color_set)
         f.field('文字顏色', self.fg)
         f.field('背景顏色', self.bg)
         for i, (_n, fg, bg) in enumerate(COLOR_PRESETS):
@@ -147,11 +161,33 @@ class SettingsDialog(Gtk.Dialog):
         return f
 
     def _on_preset(self, combo):
+        if self._syncing_preset:
+            return
         key = combo.get_active_id()
         if key:
             _n, fg, bg = COLOR_PRESETS[int(key)]
-            self.fg.set_rgba(_rgba(fg))
-            self.bg.set_rgba(_rgba(bg))
+            self._syncing_preset = True
+            try:
+                self.fg.set_rgba(_rgba(fg))
+                self.bg.set_rgba(_rgba(bg))
+            finally:
+                self._syncing_preset = False
+
+    def _on_color_set(self, *a):
+        if self._syncing_preset:
+            return
+        fg_hex = _hex(self.fg.get_rgba())
+        bg_hex = _hex(self.bg.get_rgba())
+        matched = ''
+        for i, (_n, fg, bg) in enumerate(COLOR_PRESETS):
+            if fg == fg_hex and bg == bg_hex:
+                matched = str(i)
+                break
+        self._syncing_preset = True
+        try:
+            self.preset.set_active_id(matched)
+        finally:
+            self._syncing_preset = False
 
     def _terminal(self):
         cfg = self.cfg
@@ -274,9 +310,32 @@ class SettingsDialog(Gtk.Dialog):
         self.sc_store.append(self._sc_row(key, label, accels))
 
     def _on_accel_edited(self, renderer, path, key, mods, hw):
+        mods = _event_mods(mods)
+        if not mods and not (Gdk.KEY_F1 <= key <= Gdk.KEY_F12):
+            self._warn('快捷鍵必須包含修飾鍵（例如 Ctrl、Alt、Shift），或是 F1–F12 功能鍵。')
+            return
+        uc = Gdk.keyval_to_unicode(key)
+        if mods == Gdk.ModifierType.SHIFT_MASK and uc > 0x20 and uc != 0x7f:
+            self._warn('不可只用 Shift 搭配一般字元作為快捷鍵（會影響英文大小寫與符號輸入）。')
+            return
         it = self.sc_store.get_iter(path)
+        cur_action = self.sc_store[it][0]
+        for row in self.sc_store:
+            if row[0] == cur_action:
+                continue
+            for existing in row[4].split():
+                ek, em = Gtk.accelerator_parse(existing)
+                if ek and _accel_conflicts(key, mods, ek, _event_mods(em)):
+                    self._warn('「%s」已與「%s」重複。' % (accel_label(key, mods), row[1]))
+                    return
         accel = Gtk.accelerator_name(key, mods)
-        self.sc_store[it] = self._sc_row(self.sc_store[it][0], self.sc_store[it][1], [accel])
+        self.sc_store[it] = self._sc_row(cur_action, self.sc_store[it][1], [accel])
+
+    def _warn(self, text):
+        msg = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.WARNING,
+                                buttons=Gtk.ButtonsType.OK, text=text)
+        msg.run()
+        msg.destroy()
 
     def _on_accel_cleared(self, renderer, path):
         it = self.sc_store.get_iter(path)
@@ -293,21 +352,22 @@ class SettingsDialog(Gtk.Dialog):
             if not self._collect():
                 return
             self.app.apply_config()
+            wins = self.app.windows()
+            target = self.owner if self.owner in wins and not self.owner._closing else (wins[0] if wins else None)
             try:
                 self.cfg.save()
-                self.owner.flash('已儲存設定（%s）' % self.cfg.path, 4)
+                if target is not None:
+                    target.flash('已儲存設定（%s）' % self.cfg.path, 4)
             except (IOError, OSError) as err:
-                self.owner.flash('設定已套用，但無法儲存（重新啟動後會恢復原設定）：%s' % err, 10)
+                if target is not None:
+                    target.flash('設定已套用，但無法儲存（重新啟動後會恢復原設定）：%s' % err, 10)
         self.destroy()
 
     def _collect(self):
         cfg = self.cfg
         order = [row[1] for row in self.order if row[0]]
         if not order:
-            msg = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.WARNING,
-                                    buttons=Gtk.ButtonsType.OK, text='請至少勾選一種輸入法')
-            msg.run()
-            msg.destroy()
+            self._warn('請至少勾選一種輸入法')
             return False
         cfg.font = self.font.get_font() or cfg.font
         cfg.foreground = _hex(self.fg.get_rgba())
@@ -328,6 +388,8 @@ class SettingsDialog(Gtk.Dialog):
         cfg.startup_mode = self.startup.get_active_id()
         cfg.shift_toggle = self.shift_toggle.get_active()
         cfg.cycle_order = order
+        if cfg.startup_mode != 'off' and cfg.startup_mode not in order:
+            cfg.startup_mode = order[0]
         cfg.page_size = int(self.page_size.get_value())
         cfg.max_syllables = int(self.max_len.get_value())
         cfg.associated = self.assoc.get_active()

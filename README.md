@@ -30,19 +30,19 @@ RHEL 8 GNOME 桌面環境預設就有以下元件（gnome-terminal 也是用同�
 
 ## 安裝
 
-從 [Releases](https://github.com/havefree456/zhterm/releases) 下載 `zhterm-1.3.1.zip`，
+從 [Releases](https://github.com/havefree456/zhterm/releases) 下載 `zhterm-1.3.2.zip`，
 複製到 RHEL 機器上解壓：
 
 ```bash
-unzip zhterm-1.3.1.zip
+unzip zhterm-1.3.2.zip
 # 沒有 unzip 指令時，可用系統內建的 Python 解壓：
-# /usr/libexec/platform-python -m zipfile -e zhterm-1.3.1.zip .
+# /usr/libexec/platform-python -m zipfile -e zhterm-1.3.2.zip .
 ```
 
 然後：
 
 ```bash
-cd zhterm-1.3.1
+cd zhterm-1.3.2
 make check                      # 檢查執行環境並執行測試
 
 make install PREFIX=~/.local    # 只安裝給自己，不需要 root
@@ -312,11 +312,12 @@ zhterm --debug-keys         # 顯示每個按鍵的處理過程（排查快捷�
 ```bash
 make test     # 單元測試（輸入法引擎、整句轉換、拼音切分、倉頡查詢、符號輸入、設定檔）
 make run      # 不安裝，直接從原始碼執行
-make dist     # 打包成 zhterm-1.3.1.zip
+make dist     # 打包成 zhterm-1.3.2.zip
 ```
 
 ```
 zhterm/app.py           終端機視窗、分頁、按鍵處理、狀態列的組字／候選字顯示
+zhterm/keystate.py      單按 Shift 切換與遠端桌面 Shift+按鍵還原狀態機（不依賴 GTK）
 zhterm/settings.py      設定視窗
 zhterm/config.py        設定檔（所有選項與快捷鍵的定義）與選字學習記錄
 zhterm/ime/             輸入法引擎（不依賴 GTK，可單獨測試）

@@ -126,16 +126,26 @@ class CangjieScheme(SchemeBase):
             self.reset()
             return {}
         if name == 'Tab':
+            if self.cand and len(self.cand) > 0:
+                if self.cand.expanded:
+                    self.cand.move(1)
+                else:
+                    self.cand.expanded = True
+                return {}
             return {'commit': self.flush(), 'passthrough': True}
-        if self.cand:
-            # 直式候選窗：↑↓ 移動反白，←→ 與 PageUp/PageDown 換頁
+        if self.cand and len(self.cand) > 0:
+            # 直式候選窗／展開表格：↑↓ 移動反白，←→ 與 PageUp/PageDown 換頁或左右移動
             if name == 'Up':
-                self.cand.move(-1)
+                self.cand.move_row(-1) if self.cand.expanded else self.cand.move(-1)
             elif name == 'Down':
-                self.cand.move(1)
-            elif name in ('Left', 'PageUp'):
+                self.cand.move_row(1) if self.cand.expanded else self.cand.move(1)
+            elif name == 'Left':
+                self.cand.move(-1) if self.cand.expanded else self.cand.prev_page()
+            elif name == 'Right':
+                self.cand.move(1) if self.cand.expanded else self.cand.next_page()
+            elif name == 'PageUp':
                 self.cand.prev_page()
-            elif name in ('Right', 'PageDown'):
+            elif name == 'PageDown':
                 self.cand.next_page()
         return {}
 

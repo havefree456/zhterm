@@ -36,6 +36,7 @@ from .config import Config, UserDictStore  # noqa: E402
 from .ime import Engine, SCHEMES, UserModel  # noqa: E402
 from .ime.punctuation import ctrl_symbol, full_width_char, full_width_text  # noqa: E402
 from .ime.special import SpecialInput  # noqa: E402
+from .keystate import MODIFIER_KEYS, SHIFT_KEYS, ShiftKeyTracker  # noqa: E402
 from .shellcheck import csh_locale_problem  # noqa: E402
 
 APP_ID = 'org.zhterm.Zhterm'
@@ -101,7 +102,13 @@ def child_argv(argv, cwd=None):
     cmd = argv[0]
     if '/' in cmd:
         # 相對路徑以分頁的起始目錄為準（與直接執行時相同）
-        prog = cmd if os.path.isabs(cmd) else os.path.join(cwd or os.getcwd(), cmd)
+        base = cwd
+        if not base:
+            try:
+                base = os.getcwd()
+            except OSError:
+                base = os.path.expanduser('~')
+        prog = cmd if os.path.isabs(cmd) else os.path.join(base, cmd)
         if not (os.path.isfile(prog) and os.access(prog, os.X_OK)):
             prog = None
     else:
@@ -129,17 +136,10 @@ NUMPAD = {
     'KP_Left': '4', 'KP_Begin': '5', 'KP_Right': '6', 'KP_Home': '7', 'KP_Up': '8',
     'KP_Prior': '9', 'KP_Page_Up': '9', 'KP_Delete': '.',
 }
-
-SHIFT_KEYS = ('Shift_L', 'Shift_R')
-MODIFIER_KEYS = ('Control_L', 'Control_R', 'Alt_L', 'Alt_R', 'Super_L', 'Super_R', 'Meta_L', 'Meta_R',
-                 'ISO_Level3_Shift', 'Caps_Lock', 'Num_Lock', 'ISO_Next_Group', 'ISO_Prev_Group')
-SHIFT_TAP_MS = 1000   # 按住 Shift 超過這個時間才放開，不算「單按」
-# 遠端桌面（VNC 等）送出 Shift+Tab 時，會在同一瞬間「放開 Shift、按下 Tab、再按回 Shift」，
-# 程式收到的是沒有 Shift 的 Tab。Shift 放開後這麼短的時間內就有按鍵按下，人手做不到，視為遠端桌面自動放開的 Shift
-# 特徵是「Shift 放開 → Tab 按下 → Shift 立刻按回」都在幾毫秒內，其中「立刻按回」是人手做不到的
-FAKE_SHIFT_MS = 10    # Shift 放開到 Tab 按下、Tab 按下到 Shift 按回，都在這個時間內
-FAKE_SHIFT_WAIT_MS = 25   # Tab 在可疑時間內按下時，等待 Shift 按回的時間
-TAP_CONFIRM_MS = 60   # 單按 Shift 放開後等這麼久沒有按鍵，才切換中／英（有按鍵時在按鍵前切換）
+NUMPAD_CHARS = {
+    'KP_0', 'KP_1', 'KP_2', 'KP_3', 'KP_4', 'KP_5', 'KP_6', 'KP_7', 'KP_8', 'KP_9',
+    'KP_Decimal', 'KP_Separator', 'KP_Add', 'KP_Subtract', 'KP_Multiply', 'KP_Divide',
+}
 
 # Tango 調色盤（與 GNOME Terminal 預設相近）
 PALETTE = [
@@ -172,11 +172,23 @@ SHORTCUT_MODS = (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK |
                  Gdk.ModifierType.MOD1_MASK | Gdk.ModifierType.SUPER_MASK)
 
 
-def rgba(spec):
+def rgba(spec, fallback='#ffffff'):
     c = Gdk.RGBA()
     if not c.parse(spec):
-        c.parse('#ffffff')
+        if not c.parse(fallback):
+            c.parse('#ffffff')
     return c
+
+
+def _parse_shell_argv(shell_cmd):
+    """解析 shell 指令並展開開頭的 ~"""
+    try:
+        argv = shlex.split(shell_cmd)
+    except ValueError:
+        argv = [shell_cmd]
+    if argv:
+        argv[0] = os.path.expanduser(argv[0])
+    return argv
 
 
 def esc(text):
@@ -258,7 +270,20 @@ def shortcut_label(accels):
     return '、'.join(labels)
 
 
+def _event_time_ms(event):
+    t = getattr(event, 'time', 0)
+    return t if t else int(GLib.get_monotonic_time() // 1000) & 0xffffffff
+
+
 def popup_menu(menu, widget, event):
+    def cleanup(*a):
+        def do_clean():
+            if menu.get_attach_widget() is not None:
+                menu.detach()
+            menu.destroy()
+            return False
+        GLib.idle_add(do_clean)
+    menu.connect('selection-done', cleanup)
     menu.show_all()
     menu.attach_to_widget(widget, None)
     if hasattr(menu, 'popup_at_pointer'):
@@ -288,7 +313,7 @@ def candidate_inline_markup(cands):
         parts.append(HIGHLIGHT % cell if i == cands['highlight'] else cell)
     if cands['page_count'] > 1:
         parts.append(DIM % ('%d/%d' % (cands['page'] + 1, cands['page_count'])))
-    if not cands.get('expanded'):
+    if not cands.get('expanded') and cands['page_count'] > 1:
         parts.append(DIM % '（Tab 展開）')
     return '  '.join(parts)
 
@@ -364,7 +389,7 @@ class TermPage(Gtk.Overlay):
     def apply_settings(self, cfg):
         term = self.term
         term.set_font(Pango.FontDescription.from_string(cfg.font))
-        term.set_colors(rgba(cfg.foreground), rgba(cfg.background), [rgba(c) for c in PALETTE])
+        term.set_colors(rgba(cfg.foreground, '#d4d4d4'), rgba(cfg.background, '#1e1e1e'), [rgba(c) for c in PALETTE])
         term.set_scrollback_lines(cfg.scrollback)
         term.set_cursor_shape(CURSOR_SHAPES.get(cfg.cursor_shape, Vte.CursorShape.BLOCK))
         term.set_cursor_blink_mode(CURSOR_BLINK.get(cfg.cursor_blink, Vte.CursorBlinkMode.SYSTEM))
@@ -444,12 +469,13 @@ class TabLabel(Gtk.EventBox):
         if event.type == Gdk.EventType._2BUTTON_PRESS and event.button == 1:
             self.window.rename_tab(self.page)
             return True
-        if event.button == 2:
-            self.window.request_close_tab(self.page)
-            return True
-        if event.button == 3:
-            self.window.popup_tab_menu(self.page, event)
-            return True
+        if event.type == Gdk.EventType.BUTTON_PRESS:
+            if event.button == 2:
+                self.window.request_close_tab(self.page)
+                return True
+            if event.button == 3:
+                self.window.popup_tab_menu(self.page, event)
+                return True
         return False
 
 
@@ -459,27 +485,34 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         self.app = app
         self.cfg = app.cfg
         self.mode = 'off'
+        start_mode = (self.cfg.startup_mode
+                      if self.cfg.startup_mode == 'off' or self.cfg.startup_mode in self.cfg.cycle_order
+                      else self.cfg.cycle_order[0])
         # 單按 Shift 從英文切回中文時使用的輸入法
-        self.last_scheme = self.cfg.startup_mode if self.cfg.startup_mode != 'off' else self.cfg.cycle_order[0]
+        self.last_scheme = start_mode if start_mode != 'off' else self.cfg.cycle_order[0]
         self.full_width = False
         self.special = SpecialInput()
         self.schemes = {}
         self.last_char = ''
         self.compose_page = None
-        self._shift_tap = None
-        self._shift_up_time = None   # 上次放開 Shift 的時間
-        self._tap_pending = None     # 單按 Shift 放開後、等待確認的 (分頁, 計時器)
-        self._keys_down = set()      # 目前按著的一般按鍵（硬體碼）
-        self._deferred_tab = None    # 可能是遠端桌面 Shift+Tab 的 Tab：(終端機, 分頁, 事件, 計時器, 時間, 硬體碼)
+        self._shift = ShiftKeyTracker(
+            schedule=GLib.timeout_add,
+            cancel=GLib.source_remove,
+            on_toggle=self._on_shift_toggle,
+            on_replay=self._replay_deferred,
+            on_debug=lambda msg: debug(msg) if DEBUG['keys'] else None,
+        )
         self._replaying = False
-        self._render_pending = False
+        self._render_pending = 0
         self._closing = False
         self.ime_target = None   # 重新命名分頁時：輸入法組好的字送進這個輸入框，而不是終端機
         self.ime_target_page = None
+        self._ime_popover = None
 
         vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.add(vbox)
         self.notebook = Gtk.Notebook(scrollable=True, show_border=False)
+        self.notebook.set_can_focus(False)
         self.notebook.connect('switch-page', self._on_switch_page)
         add_btn = Gtk.Button.new_from_icon_name('list-add-symbolic', Gtk.IconSize.MENU)
         add_btn.set_relief(Gtk.ReliefStyle.NONE)
@@ -487,6 +520,7 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         add_btn.set_tooltip_text('新分頁（%s）' % shortcut_label(self.cfg.shortcuts()['new_tab']))
         add_btn.connect('clicked', lambda *a: self.add_tab(cwd=self._cwd_of(self.current_page())))
         add_btn.show()
+        self.add_btn = add_btn
         self.notebook.set_action_widget(add_btn, Gtk.PackType.END)
         vbox.pack_start(self.notebook, True, True, 0)
 
@@ -502,7 +536,10 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         self.mode_label.get_style_context().add_class('zh-mode')
         mode_event = Gtk.EventBox()
         mode_event.add(self.mode_label)
-        mode_event.connect('button-press-event', lambda w, e: self._popup_menu(e) or True)
+        mode_event.connect(
+            'button-press-event',
+            lambda w, e: (self._popup_menu(e) or True) if e.type == Gdk.EventType.BUTTON_PRESS else True,
+        )
         settings_btn = Gtk.Button.new_from_icon_name('emblem-system-symbolic', Gtk.IconSize.MENU)
         settings_btn.set_relief(Gtk.ReliefStyle.NONE)
         settings_btn.set_focus_on_click(False)
@@ -517,18 +554,28 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         self._message_timer = None
 
         self.connect('delete-event', self._on_delete)
-        # 失去焦點時，按鍵的放開事件可能送到別的視窗：清除「按著的按鍵」紀錄
-        self.connect('focus-out-event', lambda *a: self._keys_down.clear())
+        # 失去焦點時，按鍵的放開事件可能送到別的視窗：清除按鍵狀態與待確認計時
+        self.connect('focus-out-event', lambda *a: self._shift.reset())
+        self.connect('key-release-event', self._on_window_key_release)
+        self.connect('destroy', self._on_destroy)
         self.realize()   # 先建立 X 視窗，才能把 WINDOWID 告訴分頁中的程式
         self.apply_config()
         self.add_tab(argv, cwd)
-        self.set_mode(self.cfg.startup_mode)
+        self.set_mode(start_mode)
+        notices = []
+        notice_secs = 15
+        if self.cfg.load_error and not app.config_warned:
+            app.config_warned = True
+            notices.append('設定檔讀取失敗，已改用預設值：%s' % self.cfg.load_error)
         if not argv and not app.locale_warned:
             # csh／tcsh 的設定檔把語系設成 C 時，中文會變成亂碼：提醒修改方式（每次啟動只提醒一次）
             app.locale_warned = True
             problem = csh_locale_problem(self._shell_argv()[0])
             if problem:
-                self.flash(problem, 30)
+                notices.append(problem)
+                notice_secs = 30
+        if notices:
+            self.flash('；'.join(notices), notice_secs)
 
     def x11_id(self):
         """視窗的 X 視窗編號（給程式的 WINDOWID）；不是 X11 時回傳 None"""
@@ -553,6 +600,8 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         for label in (self.preedit_label, self.cand_label, self.message, self.mode_label):
             label.override_font(font)
         self.settings_btn.set_tooltip_text('設定（%s）' % (shortcut_label(cfg.shortcuts()['preferences']) or '右鍵選單'))
+        nt = shortcut_label(cfg.shortcuts()['new_tab'])
+        self.add_btn.set_tooltip_text('新分頁（%s）' % nt if nt else '新分頁')
         for i in range(self.notebook.get_n_pages()):
             self.notebook.get_nth_page(i).apply_settings(cfg)
         self._update_tabs_visible()
@@ -572,7 +621,6 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         term.connect('child-exited', self._on_child_exited, page)
         term.connect('window-title-changed', self._on_title, page)
         term.connect('selection-changed', self._on_selection_changed)
-        term.get_vadjustment().connect('value-changed', lambda *a: self._queue_render())
 
         page.tab_label = TabLabel(self, page)
         idx = self.notebook.append_page(page, page.tab_label)
@@ -581,7 +629,14 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         page.hide_table()
         self._update_tabs_visible()
         self.notebook.set_current_page(idx)
-        page.spawn(argv or self._shell_argv(), cwd or os.getcwd())
+        if not cwd:
+            try:
+                cwd = os.getcwd()
+            except OSError:
+                cwd = None
+            if not cwd or not os.path.isdir(cwd):
+                cwd = os.path.expanduser('~')
+        page.spawn(argv or self._shell_argv(), cwd)
         self._apply_cursor_color(page)
         term.grab_focus()
         return page
@@ -592,10 +647,7 @@ class ZhTermWindow(Gtk.ApplicationWindow):
     def _shell_argv(self):
         """設定中的 Shell 可以帶參數（例如 /bin/bash -l）"""
         if self.cfg.shell:
-            try:
-                argv = shlex.split(self.cfg.shell)
-            except ValueError:
-                argv = [self.cfg.shell]
+            argv = _parse_shell_argv(self.cfg.shell)
             if argv:
                 return argv
         shell = os.environ.get('SHELL')
@@ -613,17 +665,28 @@ class ZhTermWindow(Gtk.ApplicationWindow):
     def pages(self):
         return [self.notebook.get_nth_page(i) for i in range(self.notebook.get_n_pages())]
 
+    def _page_alive(self, page):
+        return not self._closing and page is not None and self.notebook.page_num(page) >= 0
+
     def request_close_tab(self, page):
         """使用者要求關閉分頁：仍有程式在執行時先確認"""
+        if not self._page_alive(page):
+            return
         prog = page.running_program() if self.cfg.confirm_close else None
         if prog and not self._confirm('要關閉這個分頁嗎？', '分頁中的「%s」仍在執行，關閉後會被結束。' % prog):
             return
-        self.close_tab(page)
+        if self._page_alive(page):
+            self.close_tab(page)
 
     def close_tab(self, page):
-        if self.ime_target_page is page:   # 改名框開著時分頁被關閉：輸入法改回送給終端機
+        self._shift.cancel_for_page(page)
+        if self.ime_target_page is page:   # 改名框開著時分頁被關閉：關閉改名框並恢復送給終端機
+            pop = self._ime_popover
+            self._ime_popover = None
             self.ime_target = None
             self.ime_target_page = None
+            if pop is not None:
+                pop.popdown() if hasattr(pop, 'popdown') else pop.hide()
         if self.compose_page is page:
             self._discard_composition()
         n = self.notebook.page_num(page)
@@ -634,6 +697,25 @@ class ZhTermWindow(Gtk.ApplicationWindow):
             self.destroy()
             return
         self._update_tabs_visible()
+        cur = self.current_page()
+        if cur is not None and self.ime_target is None:
+            cur.term.grab_focus()
+
+    def _on_destroy(self, *args):
+        self._closing = True
+        self._shift.reset()
+        if self._message_timer:
+            GLib.source_remove(self._message_timer)
+            self._message_timer = None
+        if self._render_pending:
+            GLib.source_remove(self._render_pending)
+            self._render_pending = 0
+
+    def _on_window_key_release(self, widget, event):
+        name = Gdk.keyval_name(event.keyval) or ''
+        if name not in SHIFT_KEYS:
+            self._shift.discard_keycode(event.hardware_keycode)
+        return False
 
     def _on_delete(self, *args):
         if self._closing or not self.cfg.confirm_close:
@@ -675,6 +757,13 @@ class ZhTermWindow(Gtk.ApplicationWindow):
             self._commit_pending(self.compose_page)
         self.set_title(getattr(page, 'title', 'zhterm'))
         self._queue_render()
+        if self.ime_target is None:
+            GLib.idle_add(self._focus_page_term, page)
+
+    def _focus_page_term(self, page):
+        if not self._closing and self.ime_target is None and self.current_page() is page:
+            page.term.grab_focus()
+        return False
 
     def _switch_tab(self, step):
         n = self.notebook.get_n_pages()
@@ -682,6 +771,11 @@ class ZhTermWindow(Gtk.ApplicationWindow):
 
     def rename_tab(self, page):
         """重新命名分頁（留空則恢復自動名稱：程式設定的標題）"""
+        if not self._page_alive(page):
+            return
+        if self._ime_popover is not None:
+            old = self._ime_popover
+            old.popdown() if hasattr(old, 'popdown') else old.hide()
         self.notebook.set_show_tabs(True)
         pop = Gtk.Popover.new(page.tab_label)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -702,24 +796,28 @@ class ZhTermWindow(Gtk.ApplicationWindow):
             pop.popdown() if hasattr(pop, 'popdown') else pop.hide()
 
         def closed(*a):
-            self._update_tabs_visible()
-            # 焦點回到目前顯示的分頁（從其他分頁的右鍵選單改名時，被改名的分頁不是目前的分頁）
-            current = self.current_page()
-            (current or page).term.grab_focus()
+            if self.ime_target is None:
+                self._update_tabs_visible()
+                # 焦點回到目前顯示的分頁（從其他分頁的右鍵選單改名時，被改名的分頁不是目前的分頁）
+                current = self.current_page()
+                (current or page).term.grab_focus()
 
         # 輸入框也可以用 zhterm 的輸入法打中文（系統輸入功能已關閉）
         def key_press(widget, event):
-            return self._on_key(page.term, event, page)
+            return self._on_key(widget, event, page)
 
         def key_release(widget, event):
-            return self._on_key_release(page.term, event, page)
+            return self._on_key_release(widget, event, page)
 
         def closed_with_ime(*a):
+            self._shift.cancel_for_widget(entry)
+            if self._ime_popover is pop:
+                self._ime_popover = None
             if self.ime_target is entry:
                 self._discard_composition()
                 self.ime_target = None
                 self.ime_target_page = None
-            if self.notebook.page_num(page) >= 0:
+            if self._page_alive(page):
                 closed()
 
         entry.connect('key-press-event', key_press)
@@ -729,14 +827,18 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         self._commit_pending(self.compose_page or page)
         self.ime_target = entry
         self.ime_target_page = page
+        self._ime_popover = pop
         pop.show_all()
         entry.grab_focus()
 
     def popup_tab_menu(self, page, event):
+        if not self._page_alive(page):
+            return
         menu = Gtk.Menu()
-        menu_item(menu, '重新命名分頁…', lambda: self.rename_tab(page))
-        menu_item(menu, '新分頁', lambda: self.add_tab(cwd=self._cwd_of(page)))
-        menu_item(menu, '關閉分頁', lambda: self.request_close_tab(page))
+        menu_item(menu, '重新命名分頁…', lambda: self._page_alive(page) and self.rename_tab(page))
+        menu_item(menu, '新分頁',
+                  lambda: self.add_tab(cwd=self._cwd_of(page if self._page_alive(page) else self.current_page())))
+        menu_item(menu, '關閉分頁', lambda: self._page_alive(page) and self.request_close_tab(page))
         popup_menu(menu, self, event)
 
     # ------------------------------------------------------------------
@@ -767,9 +869,9 @@ class ZhTermWindow(Gtk.ApplicationWindow):
     def set_mode(self, mode, page=None):
         page = page or self.current_page()
         if mode != self.mode:
+            self.special.cancel()
             if mode == 'off':
                 # 切換成英文：刪掉沒打完的注音，組好的字留在組字區（比照微軟注音）
-                self.special.cancel()
                 if self.scheme is not None:
                     self.scheme.leave_chinese()
             else:
@@ -780,8 +882,11 @@ class ZhTermWindow(Gtk.ApplicationWindow):
                 self._ensure_scheme(mode)
                 self.last_scheme = mode
         self.mode = mode
-        if self.compose_page is None and self._composer() is not None and self._composer().is_composing():
-            self.compose_page = page
+        if self._is_composing():
+            if self.compose_page is None:
+                self.compose_page = page
+        else:
+            self.compose_page = None
         self._update_mode_label()
         for p in self.pages():
             self._apply_cursor_color(p)
@@ -835,50 +940,31 @@ class ZhTermWindow(Gtk.ApplicationWindow):
     # ------------------------------------------------------------------
     # 按鍵
     # ------------------------------------------------------------------
-    def _on_key(self, term, event, page):
+    def _on_key(self, widget, event, page):
         name = Gdk.keyval_name(event.keyval) or ''
         if not self._replaying:
-            if name in SHIFT_KEYS:
-                if (self._deferred_tab is not None
-                        and ((event.time - self._deferred_tab[4]) & 0xffffffff) <= FAKE_SHIFT_MS):
-                    # Tab 按下後 Shift 立刻按回：遠端桌面送出的 Shift+Tab。剛才放開 Shift 不是單按
-                    self._cancel_tap()
-                    self._release_deferred_tab(shifted=True)
-                elif self._tap_pending is not None:
-                    self._confirm_tap()          # 連按兩下 Shift：第一下先切換
-            elif name not in MODIFIER_KEYS:
-                self._keys_down.add(event.hardware_keycode)
-                if (name == 'Tab' and self._tap_pending is not None and self._deferred_tab is None
-                        and not event.state & Gdk.ModifierType.SHIFT_MASK
-                        and self._shift_up_time is not None
-                        and ((event.time - self._shift_up_time) & 0xffffffff) <= FAKE_SHIFT_MS):
-                    # Shift 放開後立刻按下 Tab：可能是遠端桌面送出的 Shift+Tab，等一下看 Shift 會不會按回
-                    timer = GLib.timeout_add(FAKE_SHIFT_WAIT_MS, self._release_deferred_tab, False, True)
-                    self._deferred_tab = (term, page, event.copy(), timer, event.time, event.hardware_keycode)
-                    return True
-                if self._deferred_tab is not None:
-                    self._release_deferred_tab(shifted=False)
-                if self._tap_pending is not None:
-                    self._confirm_tap()          # 單按 Shift 後接著打字：先切換再處理這個按鍵
-        handled = self._handle_key(term, event, page)
+            state = event.state
+            shifted = bool(state & Gdk.ModifierType.SHIFT_MASK)
+            other_mod = bool(state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK |
+                                      Gdk.ModifierType.SUPER_MASK | Gdk.ModifierType.META_MASK |
+                                      Gdk.ModifierType.MOD4_MASK))
+            if self._shift.on_key_press(
+                    name, event.hardware_keycode, _event_time_ms(event),
+                    shifted, other_mod, widget, page, event.copy, self.cfg.shift_toggle):
+                return True
+        handled = self._handle_key(widget, event, page)
         if DEBUG['keys']:
             debug('按下 %s → %s（模式：%s）' % (describe_key(event), 'zhterm 處理' if handled else '交給 VTE／程式', self.mode))
         return handled
 
-    def _handle_key(self, term, event, page):
+    def _handle_key(self, widget, event, page):
         state = event.state
         ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
         alt = bool(state & Gdk.ModifierType.MOD1_MASK)
-        sup = bool(state & (Gdk.ModifierType.SUPER_MASK | Gdk.ModifierType.META_MASK))
+        sup = bool(state & (Gdk.ModifierType.SUPER_MASK | Gdk.ModifierType.META_MASK | Gdk.ModifierType.MOD4_MASK))
         name = Gdk.keyval_name(event.keyval) or ''
 
-        # 單按 Shift（按下後沒有按其他鍵就放開）切換中／英：在 key-release 判斷。
-        # 其他鍵還按著時按下的 Shift（例如遠端桌面在 Tab 後自動按回的 Shift）不算
-        if name in SHIFT_KEYS:
-            self._shift_tap = event.time if not (ctrl or alt or sup or self._keys_down) else None
-            return False
-        self._shift_tap = None
-        if name in MODIFIER_KEYS:
+        if name in SHIFT_KEYS or name in MODIFIER_KEYS:
             return False
 
         uc = Gdk.keyval_to_unicode(event.keyval)
@@ -888,13 +974,9 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         if self.compose_page is not None and self.compose_page is not page:
             self._commit_pending(self.compose_page)
 
-        # ` 開頭的特殊輸入（全形符號、Unicode、Big5）
-        if self.special.active:
-            return self._special_key(page, ch, name, modified)
-
         scheme = self.scheme
         # 中文模式 Ctrl + 符號 → 中文符號，放進組字區（比照微軟注音，例如 Ctrl+, → ，、Ctrl+[ → 【）
-        if scheme is not None and ctrl and not (alt or sup):
+        if not self.special.active and scheme is not None and ctrl and not (alt or sup):
             sym = ctrl_symbol(ch)
             if sym:
                 return self._apply(page, scheme.insert_literal(sym))
@@ -903,8 +985,18 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         action = match_shortcut(self.app.shortcut_table, event)
         if action and self.ime_target is not None and action not in ('toggle_width', 'cycle_scheme'):
             action = None   # 在重新命名的輸入框中只處理輸入法的快速鍵
-        if action and self._run_action(action, page):
-            return True
+        if action:
+            if action in ('next_tab', 'prev_tab') and self.notebook.get_n_pages() < 2:
+                action = None
+            else:
+                if self.special.active and action not in ('copy', 'zoom_in', 'zoom_out', 'zoom_reset', 'toggle_width'):
+                    self.special.cancel()
+                if self._run_action(action, page):
+                    return True
+
+        # ` 開頭的特殊輸入（全形符號、Unicode、Big5）
+        if self.special.active:
+            return self._special_key(page, ch, name, modified)
 
         if scheme is None:
             pend = self._pending()
@@ -944,6 +1036,9 @@ class ZhTermWindow(Gtk.ApplicationWindow):
                 return self._apply(page, scheme.handle(('char', ch, self.last_char)))
             if ch >= ' ' and ch != '\x7f':   # 其他可見字元（例如 Compose 輸入的字母）
                 return self._apply(page, scheme.type_literal(ch))
+        if scheme.is_composing() and (name == 'Insert' or (name.startswith('F') and name[1:].isdigit())):
+            self._send(page, scheme.flush())
+            self.last_char = ''
         return False
 
     def _english_compose_key(self, page, pend, ch, name, modified):
@@ -955,72 +1050,48 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         if name in ('Tab', 'ISO_Left_Tab'):
             self._send(page, pend.flush())
             return False
-        if self.cfg.numpad_digits and name in NUMPAD:
+        if name in NUMPAD_CHARS:
             return self._apply(page, pend.type_literal(NUMPAD[name]))
         if name in SPECIAL_KEYS:   # 含數字鍵盤的 Enter
-            return self._apply(page, pend.handle(('key', SPECIAL_KEYS[name])))
+            key = SPECIAL_KEYS[name]
+            if key in ('Up', 'Down', 'PageUp', 'PageDown'):
+                self._send(page, pend.flush())
+                self.last_char = ''
+                return False
+            return self._apply(page, pend.handle(('key', key)))
         if ch >= ' ' and ch != '\x7f':
             return self._apply(page, pend.type_literal(ch))
+        if name == 'Insert' or (name.startswith('F') and name[1:].isdigit()):
+            self._send(page, pend.flush())
+            self.last_char = ''
         return False
 
-    def _on_key_release(self, term, event, page):
+    def _on_key_release(self, widget, event, page):
         name = Gdk.keyval_name(event.keyval) or ''
         if DEBUG['keys']:
-            debug('放開 %s（單按 Shift 計時：%s）' % (describe_key(event), self._shift_tap))
-        if name not in SHIFT_KEYS:
-            if self._deferred_tab is not None and self._deferred_tab[5] == event.hardware_keycode:
-                self._release_deferred_tab(shifted=False)   # Tab 很快就放開：不是遠端桌面的 Shift+Tab
-            self._keys_down.discard(event.hardware_keycode)
-            return False
-        self._shift_up_time = event.time
-        if self._shift_tap is not None:
-            elapsed = (event.time - self._shift_tap) & 0xffffffff
-            self._shift_tap = None
-            if self.cfg.shift_toggle and elapsed <= SHIFT_TAP_MS and not self._keys_down:
-                # 稍等確認：遠端桌面自動放開 Shift 時，馬上會有按鍵按下（見 _on_key）
-                self._cancel_tap(quiet=True)
-                self._tap_pending = (page, GLib.timeout_add(TAP_CONFIRM_MS, self._confirm_tap, True))
+            debug('放開 %s（單按 Shift 計時：%s）' % (describe_key(event), self._shift.shift_tap))
+        self._shift.on_key_release(name, event.hardware_keycode, _event_time_ms(event), page, self.cfg.shift_toggle)
         return False
 
-    def _confirm_tap(self, from_timer=False):
-        """單按 Shift 確認：切換中／英"""
-        pending, self._tap_pending = self._tap_pending, None
-        if pending is not None:
-            if not from_timer:
-                GLib.source_remove(pending[1])
-            self.toggle_chinese(pending[0])
-        return False
+    def _on_shift_toggle(self, page):
+        if not self._closing:
+            self.toggle_chinese(page)
 
-    def _cancel_tap(self, quiet=False):
-        pending, self._tap_pending = self._tap_pending, None
-        if pending is not None:
-            GLib.source_remove(pending[1])
-            if DEBUG['keys'] and not quiet:
-                debug('遠端桌面自動放開的 Shift：不切換中／英')
-
-    def _release_deferred_tab(self, shifted, from_timer=False):
-        """處理暫緩的 Tab：shifted 為 True 時當成 Shift+Tab（遠端桌面），否則為單按 Shift 後的一般 Tab"""
-        deferred, self._deferred_tab = self._deferred_tab, None
-        if deferred is None:
-            return False
-        term, page, event, timer = deferred[:4]
-        if not from_timer:
-            GLib.source_remove(timer)
+    def _replay_deferred(self, widget, page, event, shifted, key_name):
+        if self._closing:
+            return
         if shifted:
-            event.key.keyval = Gdk.KEY_ISO_Left_Tab
+            if key_name == 'Tab':
+                event.key.keyval = Gdk.KEY_ISO_Left_Tab
             event.key.state = event.key.state | Gdk.ModifierType.SHIFT_MASK
             if DEBUG['keys']:
-                debug('遠端桌面送出的 Shift+Tab：Tab 還原成 Shift+Tab')
-        elif self._tap_pending is not None:
-            self._confirm_tap()
-        # 重新送出這個按鍵（經過輸入法與 VTE 的一般處理）
+                debug('遠端桌面送出的 Shift+%s：已還原 Shift 修飾鍵' % key_name)
         self._replaying = True
         try:
-            if term.get_realized():
-                term.event(event)
+            if widget.get_realized():
+                widget.event(event)
         finally:
             self._replaying = False
-        return False
 
     def _run_action(self, action, page):
         term = page.term
@@ -1108,6 +1179,8 @@ class ZhTermWindow(Gtk.ApplicationWindow):
             if convert and self.full_width:
                 text = full_width_text(text)
             entry = self.ime_target
+            if entry.get_selection_bounds():
+                entry.delete_selection()
             pos = entry.get_position()
             entry.insert_text(text, pos)
             entry.set_position(pos + len(text))
@@ -1121,8 +1194,9 @@ class ZhTermWindow(Gtk.ApplicationWindow):
                 term.feed_child_binary(data)
             except TypeError:
                 term.feed_child(text, len(data))
-            adj = term.get_vadjustment()
-            adj.set_value(adj.get_upper() - adj.get_page_size())
+            if self.cfg.scroll_on_keystroke:
+                adj = term.get_vadjustment()
+                adj.set_value(adj.get_upper() - adj.get_page_size())
             self.last_char = text[-1]
         self.compose_page = page if self._is_composing() else None
         self._queue_render()
@@ -1150,7 +1224,7 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         term.set_font_scale(1.0 if factor is None else min(5.0, max(0.3, term.get_font_scale() * factor)))
 
     def _on_scroll(self, term, event):
-        self._shift_tap = None   # 按著 Shift 捲動不算單按 Shift
+        self._shift.on_mouse()   # 按著 Shift 捲動不算單按 Shift
         if not event.state & Gdk.ModifierType.CONTROL_MASK:
             return False
         # Ctrl+滑鼠滾輪：放大／縮小字型
@@ -1185,13 +1259,17 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         pid = page.pid
         if pid:
             try:
-                return os.readlink('/proc/%d/cwd' % pid)
+                d = os.readlink('/proc/%d/cwd' % pid)
+                if os.path.isdir(d):
+                    return d
             except OSError:
                 pass
         uri = page.term.get_current_directory_uri()
         if uri:
             try:
-                return GLib.filename_from_uri(uri)[0]
+                d = GLib.filename_from_uri(uri)[0]
+                if os.path.isdir(d):
+                    return d
             except GLib.Error:
                 pass
         return None
@@ -1200,7 +1278,9 @@ class ZhTermWindow(Gtk.ApplicationWindow):
     # 右鍵選單
     # ------------------------------------------------------------------
     def _on_button(self, term, event):
-        self._shift_tap = None   # Shift+點選（延伸選取）不算單按 Shift
+        self._shift.on_mouse()   # Shift+點選（延伸選取）不算單按 Shift
+        if event.button == 2 and self._is_composing():
+            self._commit_pending(self.compose_page or self.current_page())
         if event.button == 3:
             self._popup_menu(event)
             return True
@@ -1208,6 +1288,8 @@ class ZhTermWindow(Gtk.ApplicationWindow):
 
     def _popup_menu(self, event):
         page = self.current_page()
+        if not self._page_alive(page):
+            return
         menu = Gtk.Menu()
         sc = self.cfg.shortcuts()
 
@@ -1216,18 +1298,27 @@ class ZhTermWindow(Gtk.ApplicationWindow):
                 label += '（%s）' % shortcut_label(sc[action][:1])
             menu_item(menu, label, cb, sensitive)
 
-        item('複製', lambda: self._copy(page.term), page.term.get_has_selection(), 'copy')
-        item('貼上', lambda: page.term.paste_clipboard(), True, 'paste')
+        def paste():
+            if self._page_alive(page):
+                self._commit_pending(page)
+                page.term.paste_clipboard()
+
+        item('複製', lambda: self._page_alive(page) and self._copy(page.term), page.term.get_has_selection(), 'copy')
+        item('貼上', paste, True, 'paste')
         menu.append(Gtk.SeparatorMenuItem())
         for m in ['zhuyin', 'pinyin', 'cangjie', 'off']:
             label = ('● ' if m == self.mode else '　 ') + ('英' if m == 'off' else '中（%s）' % SCHEMES[m])
-            item(label, lambda m=m: self.set_mode(m, page))
-        item(('● ' if self.full_width else '　 ') + '全形', lambda: self.toggle_width(page), True, 'toggle_width')
+            item(label, lambda m=m: self.set_mode(m, page if self._page_alive(page) else self.current_page()))
+        item(('● ' if self.full_width else '　 ') + '全形',
+             lambda: self.toggle_width(page if self._page_alive(page) else self.current_page()), True, 'toggle_width')
         menu.append(Gtk.SeparatorMenuItem())
-        item('新分頁', lambda: self.add_tab(cwd=self._cwd_of(page)), True, 'new_tab')
-        item('重新命名分頁…', lambda: self.rename_tab(page), True, 'rename_tab')
-        item('關閉分頁', lambda: self.request_close_tab(page), True, 'close_tab')
-        item('新視窗', lambda: self.app.new_window(cwd=self._cwd_of(page)), True, 'new_window')
+        item('新分頁', lambda: self.add_tab(cwd=self._cwd_of(page if self._page_alive(page) else self.current_page())),
+             True, 'new_tab')
+        item('重新命名分頁…', lambda: self._page_alive(page) and self.rename_tab(page), True, 'rename_tab')
+        item('關閉分頁', lambda: self._page_alive(page) and self.request_close_tab(page), True, 'close_tab')
+        item('新視窗',
+             lambda: self.app.new_window(cwd=self._cwd_of(page if self._page_alive(page) else self.current_page())),
+             True, 'new_window')
         menu.append(Gtk.SeparatorMenuItem())
         item('設定…', lambda: self.app.open_settings(self), True, 'preferences')
         item('清除選字學習記錄', self.app.clear_learning)
@@ -1237,27 +1328,32 @@ class ZhTermWindow(Gtk.ApplicationWindow):
     # 畫面
     # ------------------------------------------------------------------
     def flash(self, text, seconds=3):
+        if self._closing:
+            return
         self.message.set_text(text)
         if self._message_timer:
             GLib.source_remove(self._message_timer)
         self._message_timer = GLib.timeout_add_seconds(seconds, self._clear_message)
 
     def _clear_message(self):
-        self.message.set_text('')
         self._message_timer = None
+        if not self._closing:
+            self.message.set_text('')
         return False
 
     def _queue_render(self):
-        if not self._render_pending:
-            self._render_pending = True
-            GLib.idle_add(self._render)
+        if not self._closing and not self._render_pending:
+            self._render_pending = GLib.idle_add(self._render)
 
     def _render(self):
         """組字區與候選字顯示在下方的狀態列；表格檢視浮在終端機左下角"""
-        self._render_pending = False
+        self._render_pending = 0
+        if self._closing:
+            return False
         page = self.compose_page
+        table_page = self.current_page() if self.ime_target is not None else page
         for p in self.pages():
-            if p is not page:
+            if p is not table_page:
                 p.hide_table()
         comp = self._composer()
         cands = None
@@ -1273,11 +1369,11 @@ class ZhTermWindow(Gtk.ApplicationWindow):
             self.cand_label.set_markup(candidate_inline_markup(cands))
         else:
             self.cand_label.set_text(ZWSP)
-        if page is not None:
+        if table_page is not None:
             if cands and cands.get('expanded'):
-                page.show_table(candidate_table_markup(cands), self.status_font)
+                table_page.show_table(candidate_table_markup(cands), self.status_font)
             else:
-                page.hide_table()
+                table_page.hide_table()
         return False
 
 
@@ -1298,6 +1394,7 @@ class ZhTermApp(Gtk.Application):
         self._save_timer = None
         self._settings_dialog = None
         self.locale_warned = False
+        self.config_warned = False
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
@@ -1344,9 +1441,10 @@ class ZhTermApp(Gtk.Application):
 
         def done(*a):
             self._settings_dialog = None
-            page = window.current_page()
-            if page is not None:
-                page.term.grab_focus()
+            if window in self.windows() and not window._closing:
+                page = window.current_page()
+                if page is not None:
+                    page.term.grab_focus()
 
         dlg.connect('destroy', done)
         dlg.show_all()
@@ -1386,7 +1484,16 @@ def check():
     for sid in ('zhuyin', 'pinyin', 'cangjie'):
         eng.ensure(sid)
     print('詞庫：%s（OK）' % eng.data_dir)
-    shell = os.environ.get('SHELL') or ''
+    cfg = Config()
+    if cfg.load_error:
+        print('設定檔讀取失敗（%s）：%s' % (cfg.path, cfg.load_error))
+    shell = ''
+    if cfg.shell:
+        argv = _parse_shell_argv(cfg.shell)
+        if argv:
+            shell = argv[0]
+    if not shell:
+        shell = os.environ.get('SHELL') or ''
     try:
         shell = shell or pwd.getpwuid(os.getuid()).pw_shell
     except KeyError:

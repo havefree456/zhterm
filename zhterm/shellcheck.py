@@ -10,7 +10,10 @@ import io
 import os
 import re
 
-SETENV = re.compile(r'^[ \t]*setenv[ \t]+(LANG|LC_ALL|LC_CTYPE)[ \t]+["\']?([^\s"\'#;]+)', re.M)
+ENV_CMD = re.compile(
+    r'^[ \t]*(setenv|unsetenv)[ \t]+(LANG|LC_ALL|LC_CTYPE)(?:[ \t]+["\']?([^\s"\'#;]+))?',
+    re.M,
+)
 FIX = 'setenv LC_CTYPE en_US.UTF-8'
 
 
@@ -46,18 +49,23 @@ def csh_locale_problem(shell, home=None, environ=None):
                 text = f.read()
         except (IOError, OSError):
             continue
-        for m in SETENV.finditer(text):
-            found[m.group(1)] = (m.group(2), '~/' + os.path.basename(path) + ' ')
+        for m in ENV_CMD.finditer(text):
+            cmd, var, val = m.group(1), m.group(2), m.group(3)
+            if cmd == 'unsetenv' or not val:
+                found.pop(var, None)
+            else:
+                found[var] = (val, '~/' + os.path.basename(path) + ' ')
+    rc_name = '~/.tcshrc' if os.path.exists(os.path.join(home, '.tcshrc')) else '~/.cshrc'
     for key in ('LC_ALL', 'LC_CTYPE', 'LANG'):
         if key in found:
             value, where = found[key]
             break
     else:
-        return '提醒：沒有設定語系（LANG），tcsh 打中文會變成亂碼。請在 ~/.cshrc 加上「%s」' % FIX
+        return '提醒：沒有設定語系（LANG），tcsh 打中文會變成亂碼。請在 %s 加上「%s」' % (rc_name, FIX)
     if _is_utf8(value):
         return None
     if key == 'LC_ALL':
         return ('提醒：%s中的 LC_ALL=%s 會讓 tcsh 打中文變成亂碼。'
                 '建議改成「setenv LANG %s」，並在後面加上「%s」' % (where, value, value, FIX))
-    return ('提醒：%s把語系設成 %s，tcsh 打中文會變成亂碼。請在 ~/.cshrc 的語系設定後面加上「%s」'
-            % (where, value, FIX))
+    return ('提醒：%s把語系設成 %s，tcsh 打中文會變成亂碼。請在 %s 的語系設定後面加上「%s」'
+            % (where, value, rc_name, FIX))
