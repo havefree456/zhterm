@@ -45,12 +45,10 @@ unzip zhterm-1.3.0.zip
 cd zhterm-1.3.0
 make check                      # 檢查執行環境並執行測試
 
-sudo make install               # 安裝到 /usr/local（所有使用者可用）
-# 或
 make install PREFIX=~/.local    # 只安裝給自己，不需要 root
 ```
 
-安裝後在終端機執行 `zhterm`，或從 GNOME 應用程式選單開啟「中文終端機」。
+安裝後在終端機執行 `~/.local/bin/zhterm &`，或從 GNOME 應用程式選單開啟「中文終端機」。
 已安裝舊版時，直接用同樣的 `PREFIX` 再安裝一次即可升級。
 
 執行 `zhterm` 出現 `can't open file '~/.local/lib/zhterm/zhterm-run.py'` 時：這是 1.2.1 以前的版本在
@@ -60,7 +58,7 @@ zsh、tcsh 或加了引號（`PREFIX="~/.local"`）安裝時的問題，用新�
 移除：
 
 ```bash
-sudo make uninstall             # 或 make uninstall PREFIX=~/.local
+make uninstall PREFIX=~/.local
 ```
 
 移除時不會刪除設定檔與選字學習記錄（見下方「設定」）。
