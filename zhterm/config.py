@@ -55,6 +55,9 @@ OPTIONS = [
     ('terminal', 'copy_on_select', 'bool', False, '選取文字時自動複製到剪貼簿'),
     ('terminal', 'always_show_tabs', 'bool', True, '一律顯示分頁列（關閉時只有兩個以上分頁才顯示）'),
     ('terminal', 'confirm_close', 'bool', True, '關閉仍有程式在執行的分頁或視窗前先確認'),
+    ('terminal', 'shift_enter_newline', 'bool', True,
+     'Shift+Enter 送出 Ctrl+J（換行字元），讓 ChipAgents 等命令列工具換行而不送出。\n'
+     '終端機無法分辨 Shift+Enter 與 Enter（MATE Terminal 也一樣）；在 shell 中 Ctrl+J 與 Enter 相同'),
     ('terminal', 'system_input_method', 'bool', False,
      '使用系統（GTK／ibus）的輸入功能。預設關閉：它的 Ctrl+Shift+U、Ctrl+Shift+E（Unicode／表情符號輸入）\n'
      '會吃掉之後的按鍵，讓程式收不到快捷鍵。需要死鍵（dead key）或 Compose 鍵輸入歐洲語言字母時才開啟。'),
@@ -68,7 +71,6 @@ OPTIONS = [
     ('ime', 'candidates_per_page', 'int:3:9', 9, '每頁候選字數（3–9）'),
     ('ime', 'learning', 'bool', True, '記住選過的字詞'),
     ('ime', 'zhuyin_max_length', 'int:4:60', 20, '組字區最多字數（超過時自動送出最前面的字）'),
-    ('ime', 'numpad_digits', 'bool', True, '中文模式下數字鍵盤一律輸出數字（不受 NumLock 影響）'),
 ]
 OPTIONS += [('shortcuts', key, 'str', default, label) for (key, label, default) in SHORTCUTS]
 
@@ -233,3 +235,10 @@ class UserDictStore(object):
 
     def save(self, data):
         _atomic_write(self.path, json.dumps(data, ensure_ascii=False))
+
+    def mtime(self):
+        """檔案的修改時間（偵測其他 zhterm 是否更新過）；檔案不存在時回傳 None"""
+        try:
+            return os.stat(self.path).st_mtime
+        except OSError:
+            return None

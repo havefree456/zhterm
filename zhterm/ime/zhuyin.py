@@ -19,7 +19,7 @@
 符號、數字：依序放進組字區（見 base.py）；組字區中以 LIT 開頭的項目為原樣輸出的字元
 """
 
-from .dictionary import walk, apply_preference, top_entry
+from .dictionary import walk, apply_preference, learned_score, top_entry
 from .candidates import CandidateList, last_char_of
 from .punctuation import Punctuator
 from .base import SchemeBase
@@ -319,7 +319,8 @@ class ZhuyinScheme(SchemeBase):
         entries = self.dict.get(key)
         if not entries:
             return (key, -100.0) if j - i == 1 else None
-        return top_entry(entries, self.user.preferred(self._pref_key(key)))
+        preferred = self.user.preferred(self._pref_key(key))
+        return learned_score(top_entry(entries, preferred), preferred, i, j, self._lookup, MAX_SPAN)
 
     def _walk(self):
         return walk(len(self.syllables), self._lookup, MAX_SPAN) or []

@@ -316,6 +316,37 @@ def walk(n, lookup, max_span):
     return segs
 
 
+LEARNED_MARGIN = 0.01
+
+
+def split_score(i, j, lookup, max_span):
+    """第 i 到 j 個讀音「不當成一個詞」（拆成較短的詞）時的最高分；無法拆開時回傳 None"""
+    neg = float('-inf')
+    best = {i: 0.0}
+    for b in range(i + 1, j + 1):
+        top = neg
+        for a in range(max(i, b - max_span), b):
+            if (a, b) == (i, j) or best.get(a, neg) == neg:
+                continue
+            e = lookup(a, b)
+            if e is not None and best[a] + e[1] > top:
+                top = best[a] + e[1]
+        best[b] = top
+    return None if best[j] == neg else best[j]
+
+
+def learned_score(entry, preferred, i, j, lookup, max_span):
+    """學過的多字詞：分數至少比同一段讀音的其他切法高一點，整句轉換才會選它。
+    例如學過「乘法」（ㄔㄥˊ-ㄈㄚˇ）後，要贏過「成」＋「法」兩個單字（否則學再多次也還是「成法」）；
+    與前後文組成其他詞的比較則不受影響。"""
+    if entry is None or j - i < 2 or entry[0] not in preferred:
+        return entry
+    alt = split_score(i, j, lookup, max_span)
+    if alt is not None and alt >= entry[1]:
+        return (entry[0], alt + LEARNED_MARGIN)
+    return entry
+
+
 def sanitize_user_dict(data):
     """清理選字記錄，僅保留字串鍵與非空字串清單。"""
     if not isinstance(data, dict):
@@ -336,6 +367,9 @@ class UserModel(object):
         self.data = sanitize_user_dict(data)
         self.on_change = on_change or (lambda data: None)
         self.enabled = True
+        # 尚未存檔的變更（同時開了好幾個 zhterm 時，存檔前要與檔案內容合併）
+        self.dirty = set()
+        self.cleared = False
 
     def preferred(self, key):
         if not self.enabled:
@@ -348,11 +382,27 @@ class UserModel(object):
         lst = [t for t in self.data.get(key, []) if t != text]
         lst.insert(0, text)
         self.data[key] = lst[:5]
+        self.dirty.add(key)
         self.on_change(self.data)
 
     def clear(self):
         self.data = {}
+        self.dirty = set()
+        self.cleared = True
         self.on_change(self.data)
+
+    def merge_from(self, saved):
+        """與檔案中的記錄（其他 zhterm 也會寫入）合併：這個 zhterm 尚未存檔的讀音以這裡為主
+        （最近選的在前，接著是檔案中的其他字詞），其他讀音沿用檔案內容"""
+        merged = {} if self.cleared else sanitize_user_dict(saved)
+        for key in self.dirty:
+            mine = self.data.get(key, [])
+            merged[key] = (mine + [t for t in merged.get(key, []) if t not in mine])[:5]
+        self.data = merged
+
+    def mark_saved(self):
+        self.dirty = set()
+        self.cleared = False
 
 
 def apply_preference(entries, preferred):

@@ -10,7 +10,7 @@
 選好的字留在組字區，符號、數字依序放進組字區（見 base.py），按 Enter 才送出
 """
 
-from .dictionary import walk, apply_preference
+from .dictionary import walk, apply_preference, learned_score
 from .candidates import CandidateList, last_char_of
 from .punctuation import Punctuator
 from .base import SchemeBase
@@ -241,7 +241,10 @@ class PinyinScheme(SchemeBase):
             return None
         # 學過的詞會被排在最前面；以最高分參與整句計算
         best = max(e[1] for e in lst)
-        return lst[0] if lst[0][1] == best else (lst[0][0], best)
+        top = lst[0] if lst[0][1] == best else (lst[0][0], best)
+        pk = self._pref_key(i, j)
+        preferred = self.user.preferred(pk) if pk else ()
+        return learned_score(top, preferred, i, j, self._lookup_top, MAX_SPAN)
 
     def _sentence(self, n):
         segs = walk(n, self._lookup_top, MAX_SPAN)

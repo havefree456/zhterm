@@ -133,6 +133,56 @@ class ZhuyinTest(unittest.TestCase):
         type_keys(s, '5j/ ')
         self.assertEqual(s.view()['preedit'], third)
 
+    def test_learning_phrase_beats_single_chars(self):
+        # 「矩陣成法」實際上是「成」＋「法」兩個單字；選了詞「乘法」後，下次要轉成「矩陣乘法」
+        # （以前學到的詞沿用「成法」的分數，輸給兩個單字，學再多次也還是「成法」）
+        user = UserModel()
+        typed = ''.join(keys_for(r) for r in ('ㄐㄩˇ', 'ㄓㄣˋ', 'ㄔㄥˊ', 'ㄈㄚˇ'))
+        s = make('zhuyin', user)
+        type_keys(s, typed)
+        self.assertEqual(s.view()['preedit'], '矩陣成法')
+        type_keys(s, '{Down}')   # 游標在最後：以最後一個字結尾的詞（「成法」「乘法」…）
+        s._select(next(it for it in s.cand.items if it['text'] == '乘法'))
+        self.assertEqual(type_keys(s, '{Enter}'), '矩陣乘法')
+        s = make('zhuyin', user)
+        type_keys(s, typed)
+        self.assertEqual(s.view()['preedit'], '矩陣乘法')
+        type_keys(s, '{Escape}')
+        # 其他讀音不受影響
+        type_keys(s, keys_for('ㄔㄥˊ') + keys_for('ㄍㄨㄥ'))
+        self.assertEqual(s.view()['preedit'], '成功')
+
+    def test_learning_shared_between_processes(self):
+        # 同時開了兩個 zhterm（各自是獨立的程式）：存檔時合併，不會蓋掉對方學到的字詞
+        import tempfile
+        from zhterm.config import UserDictStore
+        store = UserDictStore(os.path.join(tempfile.mkdtemp(), 'userdict.json'))
+
+        def save(model):   # 與 ZhTermApp._save 相同
+            model.merge_from(store.load())
+            store.save(model.data)
+            model.mark_saved()
+
+        a, b = UserModel(store.load()), UserModel(store.load())
+        a.pick('zhuyin:ㄔㄥˊ-ㄈㄚˇ', '乘法')
+        save(a)
+        b.pick('zhuyin:ㄓㄨㄥ', '鐘')
+        save(b)
+        self.assertEqual(store.load(), {'zhuyin:ㄔㄥˊ-ㄈㄚˇ': ['乘法'], 'zhuyin:ㄓㄨㄥ': ['鐘']})
+        self.assertEqual(b.preferred('zhuyin:ㄔㄥˊ-ㄈㄚˇ'), ['乘法'])   # 存檔時也載入對方學到的
+        a.merge_from(store.load())   # 視窗取得焦點時重新載入
+        self.assertEqual(a.preferred('zhuyin:ㄓㄨㄥ'), ['鐘'])
+        # 同一個讀音：最近選的在前
+        b.pick('zhuyin:ㄔㄥˊ-ㄈㄚˇ', '成法')
+        save(b)
+        self.assertEqual(store.load()['zhuyin:ㄔㄥˊ-ㄈㄚˇ'], ['成法', '乘法'])
+        # 清除記錄後，另一個 zhterm 存檔時不會把舊記錄寫回去
+        a.clear()
+        save(a)
+        b.pick('zhuyin:ㄏㄠˇ', '好')
+        save(b)
+        self.assertEqual(store.load(), {'zhuyin:ㄏㄠˇ': ['好']})
+
 
 class MicrosoftBehaviourTest(unittest.TestCase):
     """比照微軟注音的操作"""
@@ -306,6 +356,15 @@ class PinyinTest(unittest.TestCase):
         type_keys(s, '{Escape}xian')
         self.assertEqual([x.text for x in s.segs], ['xian'])
         type_keys(s, '{Escape}')
+
+    def test_learning_phrase_beats_single_chars(self):
+        user = UserModel()
+        s = make('pinyin', user)
+        self.assertEqual(type_keys(s, 'juzhenchengfa{Enter}'), '矩陣懲罰')   # 不分聲調：chengfa 也是「懲罰」
+        type_keys(s, 'chengfa')
+        s.cand.index = next(i for i, it in enumerate(s.cand.items) if it['text'] == '乘法' and it['count'] == 2)
+        self.assertEqual(type_keys(s, ' {Enter}'), '乘法')
+        self.assertEqual(type_keys(s, 'juzhenchengfa{Enter}'), '矩陣乘法')
 
     def test_partial_select_enter_punct(self):
         s = make('pinyin')
@@ -557,6 +616,7 @@ class ConfigTest(unittest.TestCase):
         self.assertTrue(cfg.shift_toggle)
         self.assertFalse(cfg.associated)
         self.assertFalse(cfg.system_input_method)
+        self.assertTrue(cfg.shift_enter_newline)   # Shift+Enter 預設送出 Ctrl+J
         self.assertFalse(cfg.chinese_punctuation_without_ctrl)
         self.assertEqual(cfg.shortcuts()['copy'], ['<Control><Shift>c'])
         self.assertEqual(cfg.shortcuts()['zoom_in'], ['<Control>plus', '<Control>equal', '<Control>KP_Add'])
@@ -567,12 +627,13 @@ class ConfigTest(unittest.TestCase):
         self.assertTrue(cfg.always_show_tabs)
         path = os.path.join(d, 'zhterm.conf')
         with io.open(path, 'w', encoding='utf-8') as f:
-            f.write(u'# 註解\n[terminal]\nbackground = #000000\nsystem_input_method = true\nfont = Noto Sans Mono CJK TC 14\n'
+            f.write(u'# 註解\n[terminal]\nbackground = #000000\nsystem_input_method = true\nshift_enter_newline = false\nfont = Noto Sans Mono CJK TC 14\n'
                     u'[ime]\ncycle_order = cangjie, off, zhuyin\nstartup_mode = pinyin\ncandidates_per_page = 99\n'
                     u'numpad_digits = false\nshift_toggle = false\nassociated_phrases = true\n')
         cfg = Config(path)
         self.assertEqual(cfg.background, '#000000')
         self.assertTrue(cfg.system_input_method)
+        self.assertFalse(cfg.shift_enter_newline)
         self.assertEqual(cfg.font, 'Noto Sans Mono CJK TC 14')
         self.assertEqual(cfg.cycle_order, ['cangjie', 'zhuyin'])   # 舊設定中的 off 會被略過
         self.assertFalse(cfg.shift_toggle)
@@ -580,7 +641,7 @@ class ConfigTest(unittest.TestCase):
         self.assertTrue(cfg.ime_options()['associated'])
         self.assertEqual(cfg.startup_mode, 'pinyin')
         self.assertEqual(cfg.page_size, 9)
-        self.assertFalse(cfg.numpad_digits)
+        self.assertFalse(hasattr(cfg, 'numpad_digits'))   # 已刪除的舊設定：忽略，不會出錯
         # 儲存後再讀回來，內容相同
         cfg.font = 'Monospace 15'
         cfg.shortcut_copy = '<Control><Shift>y'
@@ -963,6 +1024,62 @@ class WalkTest(unittest.TestCase):
     def test_walk_fallback(self):
         segs = walk(3, lambda i, j: ('x', -1.0) if j - i == 1 else None, 8)
         self.assertEqual(len(segs), 3)
+
+
+def _installed_families():
+    try:
+        from zhterm.fonts import PangoCairo
+        return set(f.get_name() for f in PangoCairo.FontMap.get_default().list_families())
+    except (ImportError, ValueError):   # 沒有 PyGObject／Pango 的環境
+        return None
+
+
+class FontTest(unittest.TestCase):
+    """終端機字型：依實際的英數字寬度判斷等寬，不依 fontconfig 的 spacing 標記"""
+
+    def setUp(self):
+        self.families = _installed_families()
+        if self.families is None:
+            self.skipTest('沒有 Pango')
+        from zhterm import fonts
+        self.fonts = fonts
+
+    def need(self, name):
+        if name not in self.families:
+            self.skipTest('沒有安裝 %s' % name)
+
+    class _Family(object):
+        def __init__(self, name, mono):
+            self.name, self.mono = name, mono
+
+        def get_name(self):
+            return self.name
+
+        def is_monospace(self):
+            return self.mono
+
+    def test_monospace(self):
+        self.assertTrue(self.fonts.is_fixed_width('Monospace 12'))
+        self.assertIsNone(self.fonts.proportional_font_notice('Monospace 12'))
+
+    def test_droid_sans_is_proportional(self):
+        # Droid Sans 家族有一個檔案標成等寬，Pango 回報等寬，但英數字是比例字型
+        self.need('Droid Sans')
+        self.assertFalse(self.fonts.is_fixed_width('Droid Sans 14'))
+        self.assertFalse(self.fonts.chooser_filter(self._Family('Droid Sans', True), None))
+        self.assertIn('Droid Sans', self.fonts.proportional_font_notice('Droid Sans 14'))
+
+    def test_cjk_mono_listed(self):
+        # 含中文的等寬字型沒有標成等寬，仍要列在字型選擇視窗
+        self.need('Noto Sans Mono CJK TC')
+        self.assertTrue(self.fonts.chooser_filter(self._Family('Noto Sans Mono CJK TC', False), None))
+        self.assertIsNone(self.fonts.proportional_font_notice('Noto Sans Mono CJK TC 14'))
+
+    def test_proportional_not_listed(self):
+        self.need('DejaVu Sans')
+        self.assertFalse(self.fonts.chooser_filter(self._Family('DejaVu Sans', False), None))
+        self.need('DejaVu Sans Mono')
+        self.assertTrue(self.fonts.chooser_filter(self._Family('DejaVu Sans Mono', True), None))
 
 
 if __name__ == '__main__':

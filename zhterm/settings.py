@@ -4,6 +4,7 @@
 from gi.repository import Gdk, Gtk
 
 from .app import _event_mods, _is_symbol, _normalize_keyval, accel_label, rgba as _rgba
+from . import fonts
 from .config import SHORTCUTS
 from .ime import SCHEMES
 
@@ -127,8 +128,8 @@ class SettingsDialog(Gtk.Dialog):
         self.font.set_use_font(True)
         self.font.set_show_size(True)
         if hasattr(self.font, 'set_filter_func'):
-            self.font.set_filter_func(lambda family, face, *data: family.is_monospace())
-        f.field('字型與大小', self.font, '只列出等寬字型。中文建議使用 Noto Sans Mono CJK TC 等含中文的等寬字型。')
+            self.font.set_filter_func(fonts.chooser_filter)
+        f.field('字型與大小', self.font, '只列出英數字等寬的字型（比例字型在終端機中會擠在一起）。中文建議使用 Noto Sans Mono CJK TC 等含中文的等寬字型。')
         f.section('顏色')
         self.preset = Gtk.ComboBoxText()
         self.preset.append('', '（自訂）')
@@ -205,6 +206,10 @@ class SettingsDialog(Gtk.Dialog):
         self.bell = f.check('響鈴時發出聲音', cfg.audible_bell)
         self.copy_select = f.check('選取文字時自動複製到剪貼簿', cfg.copy_on_select)
         self.confirm = f.check('關閉仍有程式在執行的分頁或視窗前先確認', cfg.confirm_close)
+        self.shift_enter = f.check(
+            'Shift+Enter 送出 Ctrl+J（換行）', cfg.shift_enter_newline,
+            '讓 ChipAgents 等命令列工具換行而不送出（終端機無法分辨 Shift+Enter 與 Enter）。'
+            '在 shell 中 Ctrl+J 與 Enter 相同。')
         self.system_im = f.check(
             '使用系統（GTK／ibus）的輸入功能', cfg.system_input_method,
             '預設關閉：它的 Ctrl+Shift+U、Ctrl+Shift+E 會吃掉之後的按鍵，讓程式收不到快捷鍵。'
@@ -244,12 +249,11 @@ class SettingsDialog(Gtk.Dialog):
         clear.connect('clicked', lambda *a: self.app.clear_learning())
         clear.set_halign(Gtk.Align.START)
         f.field(None, clear)
-        f.section('符號與數字')
+        f.section('符號')
         self.chinese_punct = f.check(
             '不按 Ctrl 的標點也輸出中文標點', cfg.chinese_punctuation_without_ctrl,
             '預設關閉，與微軟注音相同：只有 Ctrl+符號（例如 Ctrl+, → ，、Ctrl+[ → 【）才是中文符號，'
             '其他符號輸出半形。')
-        self.numpad = f.check('中文模式下數字鍵盤一律輸出數字', cfg.numpad_digits, '不受 NumLock 影響。')
         return f
 
     def _shortcuts(self):
@@ -384,6 +388,7 @@ class SettingsDialog(Gtk.Dialog):
         cfg.audible_bell = self.bell.get_active()
         cfg.copy_on_select = self.copy_select.get_active()
         cfg.confirm_close = self.confirm.get_active()
+        cfg.shift_enter_newline = self.shift_enter.get_active()
         cfg.system_input_method = self.system_im.get_active()
         cfg.startup_mode = self.startup.get_active_id()
         cfg.shift_toggle = self.shift_toggle.get_active()
@@ -395,7 +400,6 @@ class SettingsDialog(Gtk.Dialog):
         cfg.associated = self.assoc.get_active()
         cfg.learning = self.learning.get_active()
         cfg.chinese_punctuation_without_ctrl = self.chinese_punct.get_active()
-        cfg.numpad_digits = self.numpad.get_active()
         for row in self.sc_store:
             setattr(cfg, 'shortcut_' + row[0], row[4])
         return True

@@ -29,6 +29,9 @@ copy_on_select = false
 always_show_tabs = true
 # 關閉仍有程式在執行的分頁或視窗前先確認
 confirm_close = true
+# Shift+Enter 送出 Ctrl+J（換行字元），讓 ChipAgents 等命令列工具換行而不送出。
+# 終端機無法分辨 Shift+Enter 與 Enter（MATE Terminal 也一樣）；在 shell 中 Ctrl+J 與 Enter 相同
+shift_enter_newline = true
 # 使用系統（GTK／ibus）的輸入功能。預設關閉：它的 Ctrl+Shift+U、Ctrl+Shift+E（Unicode／表情符號輸入）
 # 會吃掉之後的按鍵，讓程式收不到快捷鍵。需要死鍵（dead key）或 Compose 鍵輸入歐洲語言字母時才開啟。
 system_input_method = false
@@ -51,8 +54,6 @@ candidates_per_page = 9
 learning = true
 # 組字區最多字數（超過時自動送出最前面的字）
 zhuyin_max_length = 20
-# 中文模式下數字鍵盤一律輸出數字（不受 NumLock 影響）
-numpad_digits = true
 
 [shortcuts]
 # 快速鍵（GTK 格式，例如 <Control><Shift>c；多組以空白分隔；留空表示不使用）

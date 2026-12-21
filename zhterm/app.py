@@ -33,6 +33,7 @@ except (ImportError, ValueError):   # 沒有 X11（例如只有 Wayland）
 
 from . import __version__  # noqa: E402
 from .config import Config, UserDictStore  # noqa: E402
+from .fonts import proportional_font_notice  # noqa: E402
 from .ime import Engine, SCHEMES, UserModel  # noqa: E402
 from .ime.punctuation import ctrl_symbol, full_width_char, full_width_text  # noqa: E402
 from .ime.special import SpecialInput  # noqa: E402
@@ -123,23 +124,27 @@ SPECIAL_KEYS = {
     'BackSpace': 'Backspace', 'Return': 'Enter', 'KP_Enter': 'Enter', 'Escape': 'Escape',
     'Left': 'Left', 'Right': 'Right', 'Up': 'Up', 'Down': 'Down',
     'Home': 'Home', 'End': 'End', 'Page_Up': 'PageUp', 'Page_Down': 'PageDown', 'Delete': 'Delete',
+    # 數字鍵盤（NumLock 關閉時）的方向鍵與編輯鍵，與一般按鍵相同
     'KP_Left': 'Left', 'KP_Right': 'Right', 'KP_Up': 'Up', 'KP_Down': 'Down',
+    'KP_Home': 'Home', 'KP_End': 'End', 'KP_Prior': 'PageUp', 'KP_Page_Up': 'PageUp',
+    'KP_Next': 'PageDown', 'KP_Page_Down': 'PageDown', 'KP_Delete': 'Delete',
 }
 
-# 數字鍵盤：NumLock 開或關都對應到數字
+# 數字鍵盤的數字與運算符號（NumLock 開啟時）：中文模式下輸出數字與符號，不交給輸入法（與微軟注音相同）。
+# NumLock 關閉時的 KP_End 等是方向鍵（見 SPECIAL_KEYS），中、英文模式相同
 NUMPAD = {
     'KP_0': '0', 'KP_1': '1', 'KP_2': '2', 'KP_3': '3', 'KP_4': '4',
     'KP_5': '5', 'KP_6': '6', 'KP_7': '7', 'KP_8': '8', 'KP_9': '9',
     'KP_Decimal': '.', 'KP_Separator': '.', 'KP_Add': '+', 'KP_Subtract': '-',
     'KP_Multiply': '*', 'KP_Divide': '/',
-    'KP_Insert': '0', 'KP_End': '1', 'KP_Down': '2', 'KP_Next': '3', 'KP_Page_Down': '3',
-    'KP_Left': '4', 'KP_Begin': '5', 'KP_Right': '6', 'KP_Home': '7', 'KP_Up': '8',
-    'KP_Prior': '9', 'KP_Page_Up': '9', 'KP_Delete': '.',
 }
-NUMPAD_CHARS = {
-    'KP_0', 'KP_1', 'KP_2', 'KP_3', 'KP_4', 'KP_5', 'KP_6', 'KP_7', 'KP_8', 'KP_9',
-    'KP_Decimal', 'KP_Separator', 'KP_Add', 'KP_Subtract', 'KP_Multiply', 'KP_Divide',
-}
+
+# 組字中按下時先送出組字內容、再交給程式的按鍵（另含 F1–F12）
+FLUSH_KEYS = ('Insert', 'KP_Insert', 'KP_Begin')
+
+
+def _flushes_composition(name):
+    return name in FLUSH_KEYS or (name.startswith('F') and name[1:].isdigit())
 
 # Tango 調色盤（與 GNOME Terminal 預設相近）
 PALETTE = [
@@ -556,6 +561,8 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         self.connect('delete-event', self._on_delete)
         # 失去焦點時，按鍵的放開事件可能送到別的視窗：清除按鍵狀態與待確認計時
         self.connect('focus-out-event', lambda *a: self._shift.reset())
+        # 取得焦點時載入其他 zhterm 新學到的字詞
+        self.connect('focus-in-event', lambda *a: self.app.reload_learning() or False)
         self.connect('key-release-event', self._on_window_key_release)
         self.connect('destroy', self._on_destroy)
         self.realize()   # 先建立 X 視窗，才能把 WINDOWID 告訴分頁中的程式
@@ -567,6 +574,13 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         if self.cfg.load_error and not app.config_warned:
             app.config_warned = True
             notices.append('設定檔讀取失敗，已改用預設值：%s' % self.cfg.load_error)
+        if not app.font_warned:
+            # 比例字型（例如 Droid Sans）在終端機中英數字會擠在一起（每次啟動只提醒一次）
+            app.font_warned = True
+            problem = proportional_font_notice(self.cfg.font)
+            if problem:
+                notices.append(problem)
+                notice_secs = 30
         if not argv and not app.locale_warned:
             # csh／tcsh 的設定檔把語系設成 C 時，中文會變成亂碼：提醒修改方式（每次啟動只提醒一次）
             app.locale_warned = True
@@ -575,7 +589,12 @@ class ZhTermWindow(Gtk.ApplicationWindow):
                 notices.append(problem)
                 notice_secs = 30
         if notices:
-            self.flash('；'.join(notices), notice_secs)
+            # 視窗大小決定後再顯示：顯示前就放進狀態列的長訊息會把新視窗撐寬
+            GLib.idle_add(self._startup_notice, '；'.join(notices), notice_secs)
+
+    def _startup_notice(self, text, seconds):
+        self.flash(text, seconds)
+        return False
 
     def x11_id(self):
         """視窗的 X 視窗編號（給程式的 WINDOWID）；不是 X11 時回傳 None"""
@@ -998,6 +1017,14 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         if self.special.active:
             return self._special_key(page, ch, name, modified)
 
+        # Shift+Enter → Ctrl+J（換行字元）：終端機送出的 Shift+Enter 與 Enter 相同（都是 CR），
+        # ChipAgents 等命令列工具用 Ctrl+J 換行而不送出。組字中照常由輸入法處理（Enter 送出組字內容）
+        if (name in ('Return', 'KP_Enter') and state & Gdk.ModifierType.SHIFT_MASK and not modified
+                and self.cfg.shift_enter_newline and self.ime_target is None and not self._is_composing()):
+            self._send(page, '\n')
+            self.last_char = ''
+            return True
+
         if scheme is None:
             pend = self._pending()
             if pend is not None:
@@ -1009,8 +1036,8 @@ class ZhTermWindow(Gtk.ApplicationWindow):
             self._track_passthrough(ch, name, modified)
             return False
 
-        # 數字鍵盤一律輸出數字（不受 NumLock 影響）；組字區有內容時依序放進組字區
-        if self.cfg.numpad_digits and name in NUMPAD and not modified:
+        # 數字鍵盤的數字與符號直接輸出，不交給輸入法；組字區有內容時依序放進組字區
+        if name in NUMPAD and not modified:
             return self._apply(page, scheme.type_literal(NUMPAD[name]))
 
         # 其他 Ctrl / Alt 組合鍵：先送出組字內容，再交給程式
@@ -1036,7 +1063,7 @@ class ZhTermWindow(Gtk.ApplicationWindow):
                 return self._apply(page, scheme.handle(('char', ch, self.last_char)))
             if ch >= ' ' and ch != '\x7f':   # 其他可見字元（例如 Compose 輸入的字母）
                 return self._apply(page, scheme.type_literal(ch))
-        if scheme.is_composing() and (name == 'Insert' or (name.startswith('F') and name[1:].isdigit())):
+        if scheme.is_composing() and _flushes_composition(name):
             self._send(page, scheme.flush())
             self.last_char = ''
         return False
@@ -1050,7 +1077,7 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         if name in ('Tab', 'ISO_Left_Tab'):
             self._send(page, pend.flush())
             return False
-        if name in NUMPAD_CHARS:
+        if name in NUMPAD:
             return self._apply(page, pend.type_literal(NUMPAD[name]))
         if name in SPECIAL_KEYS:   # 含數字鍵盤的 Enter
             key = SPECIAL_KEYS[name]
@@ -1061,7 +1088,7 @@ class ZhTermWindow(Gtk.ApplicationWindow):
             return self._apply(page, pend.handle(('key', key)))
         if ch >= ' ' and ch != '\x7f':
             return self._apply(page, pend.type_literal(ch))
-        if name == 'Insert' or (name.startswith('F') and name[1:].isdigit()):
+        if _flushes_composition(name):
             self._send(page, pend.flush())
             self.last_char = ''
         return False
@@ -1331,6 +1358,7 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         if self._closing:
             return
         self.message.set_text(text)
+        self.message.set_tooltip_text(text)   # 狀態列放不下時，滑鼠移上去可以看完整的訊息
         if self._message_timer:
             GLib.source_remove(self._message_timer)
         self._message_timer = GLib.timeout_add_seconds(seconds, self._clear_message)
@@ -1339,6 +1367,7 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         self._message_timer = None
         if not self._closing:
             self.message.set_text('')
+            self.message.set_tooltip_text(None)
         return False
 
     def _queue_render(self):
@@ -1386,6 +1415,7 @@ class ZhTermApp(Gtk.Application):
         self.engine = Engine()
         self.store = UserDictStore()
         self.user = UserModel(self.store.load(), self._schedule_save)
+        self._learn_mtime = self.store.mtime()
         self.user.enabled = self.cfg.learning
         self.ime_options = self.cfg.ime_options()
         self.shortcut_table = []
@@ -1395,6 +1425,7 @@ class ZhTermApp(Gtk.Application):
         self._settings_dialog = None
         self.locale_warned = False
         self.config_warned = False
+        self.font_warned = False
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
@@ -1462,10 +1493,21 @@ class ZhTermApp(Gtk.Application):
     def _save(self):
         self._save_timer = None
         try:
+            # 同時開了好幾個 zhterm（各自是獨立的程式）：先與檔案內容合併，避免蓋掉其他 zhterm 學到的字詞
+            self.user.merge_from(self.store.load())
             self.store.save(self.user.data)
+            self.user.mark_saved()
+            self._learn_mtime = self.store.mtime()
         except (IOError, OSError) as err:
             sys.stderr.write('zhterm: 無法儲存選字記錄：%s\n' % err)
         return False
+
+    def reload_learning(self):
+        """其他 zhterm 更新過選字記錄時重新載入（保留這裡尚未存檔的變更）"""
+        mtime = self.store.mtime()
+        if mtime != self._learn_mtime:
+            self._learn_mtime = mtime
+            self.user.merge_from(self.store.load())
 
     def do_shutdown(self):
         if self._save_timer:
@@ -1487,6 +1529,8 @@ def check():
     cfg = Config()
     if cfg.load_error:
         print('設定檔讀取失敗（%s）：%s' % (cfg.path, cfg.load_error))
+    problem = proportional_font_notice(cfg.font, detail=True)
+    print(problem if problem else '字型：%s（等寬，OK）' % cfg.font)
     shell = ''
     if cfg.shell:
         argv = _parse_shell_argv(cfg.shell)

@@ -30,19 +30,19 @@ RHEL 8 GNOME 桌面環境預設就有以下元件（gnome-terminal 也是用同�
 
 ## 安裝
 
-從 [Releases](https://github.com/havefree456/zhterm/releases) 下載 `zhterm-1.3.2.zip`，
+從 [Releases](https://github.com/havefree456/zhterm/releases) 下載 `zhterm-1.4.0.zip`，
 複製到 RHEL 機器上解壓：
 
 ```bash
-unzip zhterm-1.3.2.zip
+unzip zhterm-1.4.0.zip
 # 沒有 unzip 指令時，可用系統內建的 Python 解壓：
-# /usr/libexec/platform-python -m zipfile -e zhterm-1.3.2.zip .
+# /usr/libexec/platform-python -m zipfile -e zhterm-1.4.0.zip .
 ```
 
 然後：
 
 ```bash
-cd zhterm-1.3.2
+cd zhterm-1.4.0
 make check                      # 檢查執行環境並執行測試
 
 make install PREFIX=~/.local    # 只安裝給自己，不需要 root
@@ -160,7 +160,7 @@ RHEL 的 `csh` 就是 tcsh，zhterm 可以直接使用（新分頁沿用目前�
 | `Backspace` / `Delete` | 刪除注音符號或字 |
 | `Esc` | 清除整個組字區 |
 | 大寫字母（Caps Lock 或 `Shift`） | 與小寫相同，照樣當成注音鍵 |
-| 數字鍵盤 | 數字（依序放進組字區；不受 NumLock 影響） |
+| 數字鍵盤（NumLock 開啟） | 數字與運算符號（依序放進組字區）；NumLock 關閉時為方向鍵，與英文模式相同 |
 
 候選字是**游標後面那個字**（游標在最後時為最後一個字）；選字後游標會移到下一個字，方便連續修改。
 
@@ -230,13 +230,18 @@ RHEL 的 `csh` 就是 tcsh，zhterm 可以直接使用（新分頁沿用目前�
 | 分頁 | 項目 |
 | --- | --- |
 | 外觀 | 字型與大小（等寬字型）、配色（深色、淺色、Solarized…）、文字與背景顏色、游標形狀與閃爍、新視窗大小、分頁列 |
-| 終端機 | 捲動緩衝行數、自動捲動、Shell、響鈴、選取時自動複製、關閉前確認、系統輸入功能 |
-| 輸入法 | 啟動時的模式、單按 Shift 切換、使用的輸入法與切換順序、每頁候選字數、組字區字數、關聯詞、選字學習、中文標點、數字鍵盤 |
+| 終端機 | 捲動緩衝行數、自動捲動、Shell、響鈴、選取時自動複製、關閉前確認、Shift+Enter 換行、系統輸入功能 |
+| 輸入法 | 啟動時的模式、單按 Shift 切換、使用的輸入法與切換順序、每頁候選字數、組字區字數、關聯詞、選字學習、中文標點 |
 | 快捷鍵 | 所有終端機與輸入法快速鍵（按兩下後按下新的組合鍵；Backspace 清除） |
 
 設定存在 `~/.config/zhterm/zhterm.conf`，也可以直接編輯（範例：安裝目錄中的 `zhterm.conf.example`，
 例如 `/usr/local/lib/zhterm/zhterm.conf.example`）。手動編輯時，註解要寫在單獨一行（以 `#` 開頭）。
-選字學習記錄存在 `~/.local/share/zhterm/userdict.json`，可在設定或右鍵選單清除。
+選字學習記錄存在 `~/.local/share/zhterm/userdict.json`，可在設定或右鍵選單清除。同時開了好幾個 zhterm 時，
+學習記錄會互相合併，在一個視窗學到的字詞，切換到其他視窗後也會生效。
+
+**字型**：終端機把每個英數字排在固定寬度的格子裡，只能使用英數字等寬的字型；Droid Sans 等比例字型會擠在一起
+（MATE Terminal 也一樣）。設定視窗依實際的英數字寬度只列出等寬字型，含中文的 Noto Sans Mono CJK TC、
+WenQuanYi Micro Hei Mono 也會列出。設定檔中的字型不是等寬字型時，啟動時會在狀態列提醒，`zhterm --check` 也會列出。
 
 ## 快捷鍵
 
@@ -270,11 +275,17 @@ RHEL 的 `csh` 就是 tcsh，zhterm 可以直接使用（新分頁沿用目前�
   切換 mode，一般終端機中 `Ctrl+Shift+Tab` 送出的內容與 `Shift+Tab` 相同，所以兩種按法都可以。
 - 透過遠端桌面（VNC 等）操作時，遠端桌面送出 `Shift+Tab` 的方式會讓程式只收到 Tab（其他終端機也一樣）；
   zhterm 會辨識這種情況並還原成 `Shift+Tab`，也不會誤判成單按 Shift 而切換中／英。
+- 透過某些遠端桌面連線時，NumLock 燈亮的情況下，數字鍵盤送來的是主鍵盤的數字（`zhterm --debug-keys` 顯示
+  `1`、硬體碼 10，而不是 `KP_1`），zhterm 無法與主鍵盤的數字分辨，中文模式下會被當成注音（例如 `1` → ㄅ）。
+  這時請關掉 NumLock 燈（送來的會是 `KP_1`，中文模式下輸出數字），或切換成英文。
 - GTK／ibus 的 `Ctrl+Shift+U`（Unicode 輸入）、`Ctrl+Shift+E`（表情符號）會吃掉之後的按鍵，讓程式收不到快捷鍵，
   zhterm 預設關閉這個功能（設定「使用系統的輸入功能」）。
 - `Shift+PageUp`／`Shift+PageDown`／`Shift+Home`／`Shift+End`：一般畫面用來捲動；全螢幕程式（vim、less 等）中交給程式。
-- 終端機（VTE，與 GNOME Terminal 相同）無法分辨 `Shift+Enter`、`Ctrl+Enter` 與 `Enter`，送出的都是 Enter。
-  命令列工具要換行而不送出時，通常可以改用 `Alt+Enter` 或 `Ctrl+J`。
+- **`Shift+Enter` 換行**：終端機（VTE，與 GNOME Terminal、MATE Terminal 相同）把按鍵轉成字元送給程式時，
+  `Shift+Enter`、`Ctrl+Enter` 與 `Enter` 送出的都是 Enter（CR），程式分辨不出來。zhterm 預設把 `Shift+Enter` 改成送出
+  `Ctrl+J`（換行字元 LF），ChipAgents 等命令列工具會換行而不送出；在 shell 中 `Ctrl+J` 與 `Enter` 相同，照常執行指令。
+  組字區有內容時，`Shift+Enter` 與 `Enter` 一樣只送出組字內容。不想要這個行為時，可以在設定關閉「Shift+Enter 送出 Ctrl+J」
+  （設定檔 `shift_enter_newline = false`）。`Ctrl+Enter` 仍與 `Enter` 相同；也可以改按 `Alt+Enter` 或 `Ctrl+J`。
 - **只按修飾鍵的快捷鍵**（例如 ChipAgents 只按 `Shift+Ctrl` 切換 mode）：終端機不會送出任何字元，程式是直接向
   X 視窗系統查詢鍵盤狀態，並用環境變數 `WINDOWID` 確認焦點在自己的終端機上。zhterm 與 MATE Terminal、xterm 一樣
   設定 `WINDOWID`，這類快捷鍵可以正常使用（需要 X11 桌面）。
@@ -312,13 +323,14 @@ zhterm --debug-keys         # 顯示每個按鍵的處理過程（排查快捷�
 ```bash
 make test     # 單元測試（輸入法引擎、整句轉換、拼音切分、倉頡查詢、符號輸入、設定檔）
 make run      # 不安裝，直接從原始碼執行
-make dist     # 打包成 zhterm-1.3.2.zip
+make dist     # 打包成 zhterm-1.4.0.zip
 ```
 
 ```
 zhterm/app.py           終端機視窗、分頁、按鍵處理、狀態列的組字／候選字顯示
 zhterm/keystate.py      單按 Shift 切換與遠端桌面 Shift+按鍵還原狀態機（不依賴 GTK）
 zhterm/settings.py      設定視窗
+zhterm/fonts.py         終端機字型檢查（依實際的英數字寬度判斷等寬字型）
 zhterm/config.py        設定檔（所有選項與快捷鍵的定義）與選字學習記錄
 zhterm/ime/             輸入法引擎（不依賴 GTK，可單獨測試）
   base.py                 三種輸入法共用的組字區規則（符號、數字、切換英文）
