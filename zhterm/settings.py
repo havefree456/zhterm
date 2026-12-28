@@ -125,7 +125,8 @@ class SettingsDialog(Gtk.Dialog):
         f.section('字型')
         self.font = Gtk.FontButton()
         self.font.set_font(cfg.font)
-        self.font.set_use_font(True)
+        # 關閉 use-font：GTK 3.22 內部對含數字／空白的字型名稱（如 Courier 10 Pitch）會發出 font-family 解析警告
+        self.font.set_use_font(False)
         self.font.set_show_size(True)
         if hasattr(self.font, 'set_filter_func'):
             self.font.set_filter_func(fonts.chooser_filter)

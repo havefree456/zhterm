@@ -1150,5 +1150,77 @@ class FontTest(unittest.TestCase):
         self.need('DejaVu Sans Mono')
         self.assertTrue(self.fonts.chooser_filter(self._Family('DejaVu Sans Mono', True), None))
 
+    def test_font_desc_to_css(self):
+        from zhterm.fonts import Pango
+        cases = [
+            ('Courier 10 Pitch Bold 12', '"Courier 10 Pitch"', 'font-weight: 700;', 'font-size: 12pt;'),
+            ('DejaVu Sans Mono Book 12', '"DejaVu Sans Mono"', 'font-weight: 400;', 'font-size: 12pt;'),
+            ('Noto Sans Mono CJK TC 14', '"Noto Sans Mono CJK TC"', None, 'font-size: 14pt;'),
+        ]
+        try:
+            import gi
+            gi.require_version('Gtk', '3.0')
+            from gi.repository import Gtk
+        except (ImportError, ValueError):
+            Gtk = None
+        for spec, quoted, weight_css, size_css in cases:
+            desc = Pango.FontDescription.from_string(spec)
+            css = self.fonts.font_desc_to_css(desc, '.zh-font')
+            self.assertIn('font-family: %s;' % quoted, css, spec)
+            if weight_css:
+                self.assertIn(weight_css, css, spec)
+            self.assertIn(size_css, css, spec)
+            if Gtk is not None:
+                errors = []
+                provider = Gtk.CssProvider()
+                provider.connect('parsing-error', lambda _p, _sec, err: errors.append(err.message))
+                provider.load_from_data(css.encode('utf-8'))
+                self.assertEqual(errors, [], '%s: %s' % (spec, css))
+
+
+class FontCssTest(unittest.TestCase):
+    """CSS 字型序列化（不需要 PyGObject／GTK，所有環境皆可執行）"""
+
+    def test_quotes_spaces_and_digits(self):
+        from zhterm.fonts import format_font_css
+        css = format_font_css(family='Courier 10 Pitch', size=12 * 1024)
+        self.assertEqual(css, '.zh-font { font-family: "Courier 10 Pitch"; font-size: 12pt; }\n')
+
+    def test_multiple_families_and_escaping(self):
+        from zhterm.fonts import format_font_css
+        css = format_font_css(family='Noto Sans Mono CJK TC, A"B\\C\nD, , Monospace')
+        self.assertEqual(css, '.zh-font { font-family: "Noto Sans Mono CJK TC", "A\\"B\\\\C D", "Monospace"; }\n')
+
+    def test_weight_rounding_for_gtk322(self):
+        from zhterm.fonts import format_font_css
+        for raw, expected in [(380, 400), (350, 400), (1000, 900), (50, 100), (700, 700)]:
+            css = format_font_css(weight=raw)
+            self.assertEqual(css, '.zh-font { font-weight: %d; }\n' % expected, raw)
+
+    def test_size_units_style_stretch_variant(self):
+        from zhterm.fonts import format_font_css
+        css = format_font_css(
+            selector='.custom',
+            family='Noto Sans Mono CJK TC',
+            size=int(13.5 * 1024),
+            size_absolute=True,
+            style='italic',
+            stretch='condensed',
+            variant='small-caps',
+            weight=600,
+        )
+        self.assertEqual(
+            css,
+            '.custom { font-family: "Noto Sans Mono CJK TC"; font-style: italic; '
+            'font-variant: small-caps; font-stretch: condensed; font-weight: 600; font-size: 13.5px; }\n',
+        )
+
+    def test_empty_returns_empty_string(self):
+        from zhterm.fonts import format_font_css
+        self.assertEqual(format_font_css(), '')
+        self.assertEqual(format_font_css(family=' , ', size=0, style='invalid', variant='all-small-caps',
+                                         stretch='unknown'), '')
+
+
 if __name__ == '__main__':
     unittest.main()

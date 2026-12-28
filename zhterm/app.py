@@ -33,7 +33,7 @@ except (ImportError, ValueError):   # 沒有 X11（例如只有 Wayland）
 
 from . import __version__  # noqa: E402
 from .config import Config, UserDictStore  # noqa: E402
-from .fonts import proportional_font_notice  # noqa: E402
+from .fonts import font_desc_to_css, proportional_font_notice  # noqa: E402
 from .ime import Engine, SCHEMES, UserModel  # noqa: E402
 from .ime.punctuation import ctrl_symbol, full_width_char, full_width_text  # noqa: E402
 from .ime.special import SpecialInput  # noqa: E402
@@ -397,6 +397,7 @@ class TermPage(Gtk.Overlay):
         self.add(box)
 
         self.table_label = Gtk.Label(xalign=0)
+        self.table_label.get_style_context().add_class('zh-font')
         self.table_box = Gtk.Box()
         self.table_box.get_style_context().add_class('zh-table')
         self.table_box.add(self.table_label)
@@ -480,8 +481,7 @@ class TermPage(Gtk.Overlay):
             return None
         return find_running_program(self.pid, fg_pgrp=self._fg_pgrp(), is_command=self._is_command)
 
-    def show_table(self, markup, font):
-        self.table_label.override_font(font)
+    def show_table(self, markup):
         self.table_label.set_markup(markup)
         self.table_box.show()
 
@@ -635,6 +635,8 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         self.message.set_ellipsize(Pango.EllipsizeMode.START)
         self.mode_label = Gtk.Label()
         self.mode_label.get_style_context().add_class('zh-mode')
+        for label in (self.preedit_label, self.cand_label, self.message, self.mode_label):
+            label.get_style_context().add_class('zh-font')
         mode_event = Gtk.EventBox()
         mode_event.add(self.mode_label)
         mode_event.connect(
@@ -710,10 +712,6 @@ class ZhTermWindow(Gtk.ApplicationWindow):
                 self.set_mode(cfg.cycle_order[0])
             else:
                 self.last_scheme = cfg.cycle_order[0]
-        font = Pango.FontDescription.from_string(cfg.font)
-        self.status_font = font
-        for label in (self.preedit_label, self.cand_label, self.message, self.mode_label):
-            label.override_font(font)
         self.settings_btn.set_tooltip_text('設定（%s）' % (shortcut_label(cfg.shortcuts()['preferences']) or '右鍵選單'))
         nt = shortcut_label(cfg.shortcuts()['new_tab'])
         self.add_btn.set_tooltip_text('新分頁（%s）' % nt if nt else '新分頁')
@@ -1547,7 +1545,7 @@ class ZhTermWindow(Gtk.ApplicationWindow):
             self.cand_label.set_text(ZWSP)
         if table_page is not None:
             if cands and cands.get('expanded'):
-                table_page.show_table(candidate_table_markup(cands), self.status_font)
+                table_page.show_table(candidate_table_markup(cands))
             else:
                 table_page.hide_table()
         return False
@@ -1573,6 +1571,7 @@ class ZhTermApp(Gtk.Application):
         self.locale_warned = False
         self.config_warned = False
         self.font_warned = False
+        self._font_provider = None
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
@@ -1581,9 +1580,20 @@ class ZhTermApp(Gtk.Application):
             settings.set_property('gtk-application-prefer-dark-theme', True)
         provider = Gtk.CssProvider()
         provider.load_from_data(CSS)
-        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider,
+        screen = Gdk.Screen.get_default()
+        Gtk.StyleContext.add_provider_for_screen(screen, provider,
                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self._font_provider = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_screen(screen, self._font_provider,
+                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self._update_font_css()
         self.shortcut_table = parse_shortcuts(self.cfg)
+
+    def _update_font_css(self):
+        if self._font_provider is None:
+            return
+        desc = Pango.FontDescription.from_string(self.cfg.font)
+        self._font_provider.load_from_data(font_desc_to_css(desc, '.zh-font').encode('utf-8'))
 
     def do_activate(self):
         self.new_window(self._argv, self._cwd)
@@ -1606,6 +1616,7 @@ class ZhTermApp(Gtk.Application):
         self.ime_options.update(self.cfg.ime_options())
         self.user.enabled = self.cfg.learning
         self.shortcut_table = parse_shortcuts(self.cfg)
+        self._update_font_css()
         for win in self.windows():
             win.apply_config()
 
