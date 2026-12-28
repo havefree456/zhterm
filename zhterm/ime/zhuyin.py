@@ -77,6 +77,9 @@ class ZhuyinScheme(SchemeBase):
     def has_window(self):
         return self.cand is not None or self.assoc is not None
 
+    def has_candidate_window(self):
+        return self.cand is not None
+
     def handle(self, inp):
         """inp: ('char', ch, last_char) 或 ('key', name)。回傳 dict（commit / bell / passthrough）"""
         if inp[0] == 'char':
@@ -271,6 +274,7 @@ class ZhuyinScheme(SchemeBase):
         self.partial = {'i': '', 'm': '', 'f': ''}
         self.cand = None
         self.assoc = None
+        return ''
 
     def _text_before_cursor(self):
         return ''.join(t for (s, e, t) in self._walk() if e <= self.cursor)

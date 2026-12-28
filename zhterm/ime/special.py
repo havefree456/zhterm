@@ -75,7 +75,7 @@ class SpecialInput(object):
         self.cancel()
         try:
             cp = int(digits, 16)
-            if 0 < cp <= 0x10ffff and not (0xd800 <= cp <= 0xdfff):
+            if 0x20 <= cp <= 0x10ffff and cp != 0x7f and not (0xd800 <= cp <= 0xdfff):
                 return {'commit': chr(cp)}
         except ValueError:
             pass

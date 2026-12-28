@@ -312,11 +312,12 @@ def menu_item(menu, label, callback, sensitive=True):
 def candidate_inline_markup(cands):
     """狀態列中的候選字：橫排"""
     parts = []
-    if cands.get('kind') == 'assoc':
+    is_assoc = cands.get('kind') == 'assoc'
+    if is_assoc:
         parts.append(DIM % '關聯詞（Shift+數字）')
     for i, t in enumerate(cands['items']):
         cell = '%d.%s' % (i + 1, esc(t))
-        parts.append(HIGHLIGHT % cell if i == cands['highlight'] else cell)
+        parts.append(HIGHLIGHT % cell if (not is_assoc and i == cands['highlight']) else cell)
     if cands['page_count'] > 1:
         parts.append(DIM % ('%d/%d' % (cands['page'] + 1, cands['page_count'])))
     if not cands.get('expanded') and cands['page_count'] > 1:
@@ -327,11 +328,12 @@ def candidate_inline_markup(cands):
 def candidate_table_markup(cands):
     """表格檢視：每頁一列"""
     lines = []
+    is_assoc = cands.get('kind') == 'assoc'
     for r, row in enumerate(cands['rows']):
         cells = []
         for i, t in enumerate(row):
             cell = '%d.%s' % (i + 1, esc(t))
-            if r == 0 and i == cands['highlight']:
+            if not is_assoc and r == 0 and i == cands['highlight']:
                 cell = HIGHLIGHT % cell
             cells.append(cell)
         line = '  '.join(cells)
@@ -999,9 +1001,11 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         if mode != self.mode:
             self.special.cancel()
             if mode == 'off':
-                # 切換成英文：刪掉沒打完的注音，組好的字留在組字區（比照微軟注音）
+                # 切換成英文：注音刪掉未完注音、保留已組字；拼音直接送出原始英文；倉頡清除未完字碼
                 if self.scheme is not None:
-                    self.scheme.leave_chinese()
+                    committed = self.scheme.leave_chinese()
+                    if committed:
+                        self._send(self.compose_page or page, committed)
             else:
                 comp = self._composer()
                 if comp is not None and comp.id != mode and comp.is_composing():
@@ -1097,6 +1101,7 @@ class ZhTermWindow(Gtk.ApplicationWindow):
 
         uc = Gdk.keyval_to_unicode(event.keyval)
         ch = chr(uc) if uc else ''
+        shifted = bool(state & Gdk.ModifierType.SHIFT_MASK)
         modified = ctrl or alt or sup
 
         if self.compose_page is not None and self.compose_page is not page:
@@ -1145,15 +1150,30 @@ class ZhTermWindow(Gtk.ApplicationWindow):
             self._track_passthrough(ch, name, modified)
             return False
 
-        # 數字鍵盤的數字與符號直接輸出，不交給輸入法；組字區有內容時依序放進組字區
+        # 數字鍵盤：候選窗開啟時 1–9 可直接選字；其餘情況輸出數字與符號
         if name in NUMPAD and not modified:
-            return self._apply(page, scheme.type_literal(NUMPAD[name]))
+            val = NUMPAD[name]
+            if val in '123456789' and scheme.has_candidate_window():
+                return self._apply(page, scheme.handle(('char', val, self.last_char)))
+            return self._apply(page, scheme.type_literal(val))
 
         # 其他 Ctrl / Alt 組合鍵：先送出組字內容，再交給程式
         if modified:
             if scheme.is_composing():
                 self._send(page, scheme.flush())
             self.last_char = ''
+            return False
+
+        # Shift+Tab：先送出組字內容再交給程式（讓 CLI 工具在候選窗開啟時也能切換 mode）
+        if (name == 'ISO_Left_Tab' or (name == 'Tab' and shifted)) and not modified:
+            if scheme.is_composing():
+                self._send(page, scheme.flush())
+            self.last_char = ''
+            return False
+
+        # 未開候選窗時的 Shift+PageUp/PageDown/Home/End 交給 VTE 捲動終端機
+        if (shifted and not scheme.has_window()
+                and SPECIAL_KEYS.get(name) in ('PageUp', 'PageDown', 'Home', 'End')):
             return False
 
         if name in SPECIAL_KEYS or name in ('Tab', 'ISO_Left_Tab'):
@@ -1267,12 +1287,20 @@ class ZhTermWindow(Gtk.ApplicationWindow):
 
     def _special_key(self, page, ch, name, modified):
         sp = self.special
-        if name in ('Escape', 'BackSpace', 'Return', 'KP_Enter'):
+        if name in ('Escape', 'BackSpace', 'Return', 'KP_Enter') and not modified:
             res = sp.handle(('key', SPECIAL_KEYS[name]))
+        elif name in NUMPAD and not modified:
+            res = sp.handle(('char', NUMPAD[name]))
         elif ch and ' ' <= ch <= '~' and not modified:
             res = sp.handle(('char', ch))
         else:
             sp.cancel()
+            comp = self._composer()
+            if (comp is not None and comp.is_composing()
+                    and (modified or name in ('Tab', 'ISO_Left_Tab') or _flushes_composition(name))):
+                self._send(page, comp.flush())
+                self.last_char = ''
+            self.compose_page = page if self._is_composing() else None
             self._queue_render()
             return False
         if res.get('bell'):
@@ -1496,7 +1524,17 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         comp = self._composer()
         cands = None
         if self.special.active:
-            self.preedit_label.set_markup(PREEDIT % esc(self.special.buf) + CARET)
+            sp_markup = PREEDIT % esc(self.special.buf) + CARET
+            if comp is not None and comp.is_composing():
+                v = comp.view()
+                text = v['preedit']
+                caret = v.get('caret')
+                if caret is None:
+                    self.preedit_label.set_markup(PREEDIT % esc(text) + sp_markup)
+                else:
+                    self.preedit_label.set_markup(PREEDIT % esc(text[:caret]) + sp_markup + PREEDIT % esc(text[caret:]))
+            else:
+                self.preedit_label.set_markup(sp_markup)
         elif comp is not None and comp.is_composing():
             v = comp.view()
             self.preedit_label.set_markup(preedit_markup(v))

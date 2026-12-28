@@ -67,7 +67,7 @@ OPTIONS = [
     ('ime', 'associated_phrases', 'bool', False, '注音選字後顯示關聯詞（Shift+數字選取）'),
     ('ime', 'chinese_punctuation_without_ctrl', 'bool', False,
      '不按 Ctrl 的標點也輸出中文標點（例如 Shift+, → ，）。預設關閉，與微軟注音相同：\n'
-     '只有 Ctrl+符號（例如 Ctrl+, → ，）才是中文標點，其他符號輸出半形'),
+     '注音與倉頡只有 Ctrl+符號（例如 Ctrl+, → ，）才是中文標點；拼音依原生習慣一律單按輸出中文標點'),
     ('ime', 'candidates_per_page', 'int:3:9', 9, '每頁候選字數（3–9）'),
     ('ime', 'learning', 'bool', True, '記住選過的字詞'),
     ('ime', 'zhuyin_max_length', 'int:4:60', 20, '組字區最多字數（超過時自動送出最前面的字）'),

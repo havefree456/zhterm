@@ -252,8 +252,8 @@ class SettingsDialog(Gtk.Dialog):
         f.section('符號')
         self.chinese_punct = f.check(
             '不按 Ctrl 的標點也輸出中文標點', cfg.chinese_punctuation_without_ctrl,
-            '預設關閉，與微軟注音相同：只有 Ctrl+符號（例如 Ctrl+, → ，、Ctrl+[ → 【）才是中文符號，'
-            '其他符號輸出半形。')
+            '預設關閉，與微軟注音相同：注音與倉頡只有 Ctrl+符號（例如 Ctrl+, → ，、Ctrl+[ → 【）才是中文符號；'
+            '拼音依原生習慣一律單按輸出中文標點。')
         return f
 
     def _shortcuts(self):

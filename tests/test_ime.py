@@ -321,6 +321,22 @@ class MicrosoftBehaviourTest(unittest.TestCase):
         sp.cancel()
         self.assertEqual(run('U4e01{Backspace}0{Enter}'), ('一', False))
         self.assertEqual(run('{Escape}'), ('', False))
+        # 拒收 ASCII 控制字元
+        for bad in ('U0003 ', 'U001f ', 'U007f '):
+            self.assertEqual(run(bad), ('<bell>', False), bad)
+
+    def test_has_candidate_window(self):
+        opts = default_options()
+        opts['associated'] = True
+        z = ENGINE.create('zhuyin', UserModel(), opts)
+        self.assertFalse(z.has_candidate_window())
+        type_keys(z, 'cl3{Down}')
+        self.assertTrue(z.has_candidate_window())
+        idx = [i for i, it in enumerate(z.cand.items) if it['text'] == '好'][0]
+        z.cand.index = idx
+        type_keys(z, '{Enter}')
+        self.assertTrue(z.has_window())
+        self.assertFalse(z.has_candidate_window())   # 關聯詞需用 Shift+數字，不搶數字鍵盤 1–9
 
     def test_full_width_and_ctrl_symbols(self):
         from zhterm.ime.punctuation import full_width_text, ctrl_symbol
@@ -343,13 +359,12 @@ class MicrosoftBehaviourTest(unittest.TestCase):
 class PinyinTest(unittest.TestCase):
     def test_basic(self):
         s = make('pinyin')
-        # 空白鍵選字後留在組字區，Enter 才送出
-        self.assertEqual(type_keys(s, 'nihao '), '')
-        self.assertEqual(s.view()['preedit'], '你好')
-        self.assertEqual(type_keys(s, '{Enter}'), '你好')
-        self.assertEqual(type_keys(s, 'zhongguoren {Enter}'), '中國人')
-        self.assertEqual(type_keys(s, 'jintiantianqihenhao {Enter}'), '今天天氣很好')
-        self.assertEqual(type_keys(s, 'woxiangyaoyigezhongwenshurufa {Enter}'), '我想要一個中文輸入法')
+        # 原生微軟／搜狗拼音：空白鍵選完所有音節立即上屏
+        self.assertEqual(type_keys(s, 'nihao '), '你好')
+        self.assertFalse(s.is_composing())
+        self.assertEqual(type_keys(s, 'zhongguoren '), '中國人')
+        self.assertEqual(type_keys(s, 'jintiantianqihenhao '), '今天天氣很好')
+        self.assertEqual(type_keys(s, 'woxiangyaoyigezhongwenshurufa '), '我想要一個中文輸入法')
         type_keys(s, "xi'an")
         self.assertEqual([x.text for x in s.segs], ['xi', 'an'])
         self.assertIn('西安', s.view()['candidates']['items'])
@@ -357,20 +372,42 @@ class PinyinTest(unittest.TestCase):
         self.assertEqual([x.text for x in s.segs], ['xian'])
         type_keys(s, '{Escape}')
 
+    def test_enter_and_raw_english(self):
+        s = make('pinyin')
+        # Enter 送出原始英文字母（保留大小寫）
+        self.assertEqual(type_keys(s, 'nihao{Enter}'), 'nihao')
+        self.assertEqual(type_keys(s, 'git{Enter}'), 'git')
+        self.assertEqual(type_keys(s, 'GitHub{Enter}'), 'GitHub')
+        self.assertEqual(s.view()['preedit'], '')
+        # 無法切分的英文不產生拼湊候選；直接顯示原文，空白鍵送出原文＋空白
+        type_keys(s, 'info')
+        self.assertEqual(s.view()['preedit'], 'info')
+        self.assertIsNone(s.view()['candidates'])
+        self.assertEqual(type_keys(s, ' '), 'info ')
+        type_keys(s, 'git')
+        self.assertIsNone(s.view()['candidates'])
+        self.assertEqual(type_keys(s, '{Escape}'), '')
+        # 選了前半段後按 Enter：已選字＋剩餘原始字母
+        type_keys(s, 'zhongwen')
+        idx = [i for i, it in enumerate(s.cand.items) if it['count'] == 1 and it['text'] == '中'][0]
+        s.cand.index = idx
+        type_keys(s, ' ')
+        self.assertEqual(type_keys(s, '{Enter}'), '中wen')
+
     def test_learning_phrase_beats_single_chars(self):
         user = UserModel()
         s = make('pinyin', user)
-        self.assertEqual(type_keys(s, 'juzhenchengfa{Enter}'), '矩陣懲罰')   # 不分聲調：chengfa 也是「懲罰」
+        self.assertEqual(type_keys(s, 'juzhenchengfa '), '矩陣懲罰')   # 不分聲調：chengfa 也是「懲罰」
         type_keys(s, 'chengfa')
         s.cand.index = next(i for i, it in enumerate(s.cand.items) if it['text'] == '乘法' and it['count'] == 2)
-        self.assertEqual(type_keys(s, ' {Enter}'), '乘法')
-        self.assertEqual(type_keys(s, 'juzhenchengfa{Enter}'), '矩陣乘法')
+        self.assertEqual(type_keys(s, ' '), '乘法')
+        self.assertEqual(type_keys(s, 'juzhenchengfa '), '矩陣乘法')
 
     def test_partial_select_enter_punct(self):
         s = make('pinyin')
         type_keys(s, 'zhongwen')
         self.assertEqual(s.view()['candidates']['items'][0], '中文')
-        self.assertEqual(type_keys(s, '{Enter}'), '中文')
+        self.assertEqual(type_keys(s, ' '), '中文')
         type_keys(s, 'zhongwen')
         idx = [i for i, it in enumerate(s.cand.items) if it['count'] == 1 and it['text'] == '中'][0]
         s.cand.index = idx
@@ -381,15 +418,17 @@ class PinyinTest(unittest.TestCase):
         type_keys(s, '{Backspace}')
         self.assertEqual(s.view()['preedit'], 'zhong')   # 選好的字還原成拼音
         type_keys(s, '{Escape}')
-        self.assertEqual(type_keys(s, 'nihao,{Enter}'), '你好,')
-        self.assertEqual(type_keys(s, '3.14'), '3.14')    # 組字區空的：直接輸出
+        # 原生拼音：單按標點自動轉換未選拼音並輸出中文標點
+        self.assertEqual(type_keys(s, 'nihao,'), '你好，')
+        self.assertEqual(type_keys(s, 'nihao!'), '你好！')
+        self.assertEqual(type_keys(s, '3.14'), '3.14')
 
     def test_abbreviation_and_v(self):
         s = make('pinyin')
         type_keys(s, 'zgr')
         self.assertTrue(any(i['text'] == '中國人' and i['count'] == 3 for i in s.cand.items))
         type_keys(s, '{Escape}')
-        self.assertEqual(type_keys(s, 'lvse {Enter}'), '綠色')
+        self.assertEqual(type_keys(s, 'lvse '), '綠色')
 
     def test_tab_expand_and_raw_limit(self):
         s = make('pinyin')
@@ -400,9 +439,10 @@ class PinyinTest(unittest.TestCase):
         idx_before = s.cand.index
         type_keys(s, '{Down}')
         self.assertGreater(s.cand.index, idx_before)
-        # 沒有候選詞時（已選完字、raw 為空），Tab 送出組字區並透傳
-        expected = s.cand.current()['text'] + '<Tab>'
-        self.assertEqual(type_keys(s, ' {Tab}'), expected)
+        # 選字後全部上屏；未組字時 Tab 透傳
+        expected = s.cand.current()['text']
+        self.assertEqual(type_keys(s, ' '), expected)
+        self.assertEqual(type_keys(s, '{Tab}'), '<Tab>')
         s.reset()
         # 音節數上限（MAX_SEGS = 20）
         for _ in range(20):
@@ -419,52 +459,86 @@ class PinyinTest(unittest.TestCase):
 class CangjieTest(unittest.TestCase):
     def test_basic(self):
         s = make('cangjie')
-        self.assertEqual(type_keys(s, 'hqi '), '')          # 選好的字留在組字區
-        self.assertEqual(type_keys(s, 'l o {Enter}'), '我中人')
-        self.assertEqual(type_keys(s, 'hqi{Enter}'), '我')   # 有字碼時 Enter 先選反白的字再送出
+        # 傳統微軟倉頡：打碼階段不開候選窗，按空白鍵才查字
         type_keys(s, 'hqi')
         self.assertEqual(s.view()['preedit'], '竹手戈')
-        type_keys(s, '{Escape}a*r')
-        self.assertTrue(s.view()['candidates']['items'])
-        type_keys(s, '{Escape}')
-        self.assertEqual(type_keys(s, 'hqi,{Enter}'), '我,')
-        type_keys(s, 'hqi ')
-        type_keys(s, '{Backspace}')
+        self.assertIsNone(s.view()['candidates'])
+        # 無重碼直接送出
+        self.assertEqual(type_keys(s, ' '), '我')
         self.assertFalse(s.is_composing())
+        self.assertEqual(type_keys(s, 'l o '), '中人')
+        # 有重碼時彈候選窗，1–9／Enter 選字並直接送出
+        self.assertEqual(type_keys(s, 'a '), '')
+        self.assertIsNotNone(s.view()['candidates'])
+        self.assertEqual(s.view()['candidates']['items'][0], '日')
+        self.assertEqual(type_keys(s, '2'), '曰')
+        self.assertFalse(s.is_composing())
+        # 候選窗開啟時直接打下一字根：自動送出反白字（學習到「曰」為優先）並開始下一碼
+        self.assertEqual(type_keys(s, 'a h'), '曰')
+        self.assertEqual(s.view()['preedit'], '竹')
+        type_keys(s, '{Escape}')
+        # 候選窗開啟時 Backspace 關閉候選窗並保留字碼，可繼續補碼
+        type_keys(s, 'hq ')
+        self.assertIsNotNone(s.view()['candidates'])
+        type_keys(s, '{Backspace}')
+        self.assertIsNone(s.view()['candidates'])
+        self.assertEqual(s.view()['preedit'], '竹手')
+        self.assertEqual(type_keys(s, 'i '), '我')
+        # 查無此字碼時提示並保留字碼
+        r = s.handle(('char', 'z', ''))
+        for _ in range(4):
+            s.handle(('char', 'z', ''))
+        r = s.handle(('char', ' ', ''))
+        self.assertTrue(r.get('bell'))
+        self.assertTrue(s.is_composing())
+        type_keys(s, '{Escape}')
+        # 萬用字元：按空白鍵查詢，再按空白鍵翻下一頁
+        self.assertEqual(type_keys(s, 'a*r '), '')
+        self.assertGreater(s.view()['candidates']['page_count'], 1)
+        self.assertEqual(s.view()['candidates']['page'], 0)
+        type_keys(s, ' ')
+        self.assertEqual(s.view()['candidates']['page'], 1)
+        type_keys(s, '{Escape}')
 
     def test_tab_expand_and_flush(self):
         s = make('cangjie')
+        # 未按空白鍵查字時，Tab 清除字碼並透傳
         type_keys(s, 'a')
-        self.assertFalse(s.view()['candidates']['expanded'])
-        self.assertEqual(type_keys(s, '{Tab}'), '')
+        self.assertIsNone(s.view()['candidates'])
+        self.assertEqual(type_keys(s, '{Tab}'), '<Tab>')
+        # 按空白鍵開啟候選窗後，Tab 展開表格
+        type_keys(s, 'a*r {Tab}')
         self.assertTrue(s.view()['candidates']['expanded'])
         idx_before = s.cand.index
         type_keys(s, '{Down}')
         self.assertGreater(s.cand.index, idx_before)
-        # 選完字（code 為空）或無候選字（zzzzz）時，Tab 送出並透傳
-        expected = s.cand.current()['text'] + '<Tab>'
-        self.assertEqual(type_keys(s, ' {Tab}'), expected)
-        s.reset()
-        type_keys(s, 'hqi ')
-        self.assertEqual(type_keys(s, '{Tab}'), '我<Tab>')
+        expected = s.cand.current()['text']
+        self.assertEqual(type_keys(s, '{Enter}'), expected)
+        self.assertFalse(s.is_composing())
+        # 查無此字碼按 Enter 會清除
         type_keys(s, 'zzzzz')
-        self.assertEqual(type_keys(s, '{Tab}'), '<Tab>')
+        self.assertEqual(type_keys(s, '{Enter}'), '')
+        self.assertFalse(s.is_composing())
 
 
 class PunctuationTest(unittest.TestCase):
     def test_symbols_are_half_width_without_ctrl(self):
-        """微軟注音：不按 Ctrl 的符號為半形；組字區空的時直接輸出，有內容時依序放進組字區"""
-        for sid in ('zhuyin', 'pinyin', 'cangjie'):
+        """注音／倉頡預設不按 Ctrl 的符號為半形；拼音依原生習慣單按輸出中文標點"""
+        for sid in ('zhuyin', 'cangjie'):
             s = make(sid)
             self.assertEqual(type_keys(s, '?'), '?', sid)
             self.assertEqual(type_keys(s, ':'), ':', sid)
             self.assertEqual(type_keys(s, '!'), '!', sid)
+        p = make('pinyin')
+        self.assertEqual(type_keys(p, '?'), '？')
+        self.assertEqual(type_keys(p, ':'), '：')
+        self.assertEqual(type_keys(p, '!'), '！')
         s = make('zhuyin')
         self.assertEqual(type_keys(s, '5j/ ?'), '')
         self.assertEqual(s.view()['preedit'], '中?')
         self.assertEqual(type_keys(s, 'jp6{Enter}'), '中?文')
-        self.assertEqual(type_keys(make('pinyin'), 'nihao!{Enter}'), '你好!')
-        self.assertEqual(type_keys(make('cangjie'), 'hqi:{Enter}'), '我:')
+        self.assertEqual(type_keys(make('pinyin'), 'nihao!'), '你好！')
+        self.assertEqual(type_keys(make('cangjie'), 'a :'), '日:')
 
     def test_chinese_punctuation_option(self):
         """舊版行為（chinese_punctuation_without_ctrl）：不按 Ctrl 的標點也轉成中文標點"""
@@ -473,12 +547,12 @@ class PunctuationTest(unittest.TestCase):
         s = ENGINE.create('zhuyin', UserModel(), opts)
         self.assertEqual(type_keys(s, '5j/ ?{Enter}'), '中？')
         s = ENGINE.create('pinyin', UserModel(), opts)
-        self.assertEqual(type_keys(s, 'nihao,{Enter}'), '你好，')
-        # 數字後面的 . 維持小數點；中文後面的 . 轉成句號（要先轉換拼音才能判斷前一個字）
+        self.assertEqual(type_keys(s, 'nihao,'), '你好，')
+        # 數字後面的 . 維持小數點；中文後面的 . 轉成句號（拼音自動轉換並立即送出）
         self.assertEqual(type_keys(s, '3.14'), '3.14')
-        type_keys(s, 'nihao')
-        s.insert_literal('3')
-        self.assertEqual(type_keys(s, 'ge.{Enter}'), '你好3個。')
+        self.assertEqual(type_keys(s, 'nihao'), '')
+        self.assertEqual(s.insert_literal('3'), {'commit': '你好3'})
+        self.assertEqual(type_keys(s, 'ge.'), '個。')
 
     def test_ctrl_symbol_into_composition(self):
         """Ctrl+符號（由視窗呼叫 insert_literal）：一律放進組字區，沒打完的注音被刪掉"""
@@ -504,12 +578,12 @@ class PunctuationTest(unittest.TestCase):
         type_keys(s, '{Escape}{Escape}')
         p = make('pinyin')
         type_keys(p, 'nihao')
-        p.insert_literal('，')
-        self.assertEqual(type_keys(p, 'shijie {Enter}'), '你好，世界')
+        self.assertEqual(p.insert_literal('，'), {'commit': '你好，'})
+        self.assertEqual(type_keys(p, 'shijie '), '世界')
         c = make('cangjie')
-        type_keys(c, 'hqi ')
-        c.insert_literal('，')
-        self.assertEqual(type_keys(c, 'l {Enter}'), '我，中')
+        type_keys(c, 'a ')
+        self.assertEqual(c.insert_literal('，'), {'commit': '日，'})
+        self.assertEqual(type_keys(c, 'l '), '中')
 
     def test_digits_into_composition(self):
         """數字鍵盤（由視窗呼叫 type_literal）：組字區空的時直接輸出，有內容時依序放進組字區"""
@@ -550,19 +624,13 @@ class PunctuationTest(unittest.TestCase):
         opts = default_options()
         opts['max_syllables'] = 4
         c = ENGINE.create('cangjie', UserModel(), opts)
-        out = type_keys(c, 'hqi l o hqi ')          # 我中人我（4 字）
-        out += type_keys(c, 'a')                    # 打了倉頡碼還沒選字
-        r = c.insert_literal('，')                  # 先選反白的字（日），再放入「，」：多出 2 字
-        out += r.get('commit', '')
-        out += type_keys(c, '{Enter}')
-        self.assertEqual(out, '我中人我日，')
+        # 倉頡選字即送出，不累積在組字區
+        self.assertEqual(type_keys(c, 'hqi l o '), '我中人')
+        self.assertEqual(type_keys(c, 'a '), '')
+        self.assertEqual(c.insert_literal('，'), {'commit': '日，'})
         p = ENGINE.create('pinyin', UserModel(), opts)
         out = type_keys(p, 'nihao shijie ')
-        self.assertEqual(out, '')                    # 你好世界：剛好 4 字
-        out += type_keys(p, 'zhongwen ')            # 超過：送出最前面選好的部分
-        self.assertTrue(out)
-        out += type_keys(p, '{Enter}')
-        self.assertEqual(out, '你好世界中文')
+        self.assertEqual(out, '你好世界')
         z = ENGINE.create('zhuyin', UserModel(), opts)
         out = type_keys(z, '5j/ jp6su3cl3')
         out += z.insert_literal('，').get('commit', '')   # 超過 4 字：送出最前面的詞
@@ -593,15 +661,19 @@ class SwitchToEnglishTest(unittest.TestCase):
 
     def test_pinyin_and_cangjie(self):
         p = make('pinyin')
-        type_keys(p, 'nihao ma')
-        p.leave_chinese()
-        type_keys(p, '{Backspace}')                          # 字母逐一保留：一次刪一個
-        self.assertEqual(p.view()['preedit'], '你好m')
-        self.assertEqual(type_keys(p, '{Enter}'), '你好m')   # 拼音字母當成英文留下
+        type_keys(p, 'nihao')
+        self.assertEqual(p.leave_chinese(), 'nihao')
+        self.assertFalse(p.is_composing())
+        type_keys(p, 'zhongwen')
+        idx = [i for i, it in enumerate(p.cand.items) if it['count'] == 1 and it['text'] == '中'][0]
+        p.cand.index = idx
+        type_keys(p, ' ')
+        self.assertEqual(p.leave_chinese(), '中wen')
+        self.assertFalse(p.is_composing())
         c = make('cangjie')
-        type_keys(c, 'hqi hq')
-        c.leave_chinese()
-        self.assertEqual(type_keys(c, '{Enter}'), '我')
+        type_keys(c, 'hq')
+        self.assertEqual(c.leave_chinese(), '')
+        self.assertFalse(c.is_composing())
 
 
 class ConfigTest(unittest.TestCase):
@@ -710,29 +782,26 @@ class ConfigTest(unittest.TestCase):
 
 
 class ChineseOnlyTest(unittest.TestCase):
-    """中文模式只輸入中文：Caps Lock／Shift 的大寫字母照樣轉成中文"""
+    """注音與倉頡大寫仍當輸入法按鍵；拼音允許原始英文並由 Enter 送出"""
 
     def test_uppercase_is_chinese(self):
         self.assertEqual(type_keys(make('zhuyin'), 'SU3CL3{Enter}'), '你好')
         self.assertEqual(type_keys(make('zhuyin'), 'Su3Cl3{Enter}'), '你好')
-        self.assertEqual(type_keys(make('pinyin'), 'NIHAO {Enter}'), '你好')
-        self.assertEqual(type_keys(make('pinyin'), 'NiHao{Enter}'), '你好')
-        self.assertEqual(type_keys(make('cangjie'), 'HQI {Enter}'), '我')
+        self.assertEqual(type_keys(make('pinyin'), 'NIHAO '), '你好')
+        self.assertEqual(type_keys(make('pinyin'), 'NiHao{Enter}'), 'NiHao')
+        self.assertEqual(type_keys(make('cangjie'), 'HQI '), '我')
 
-    def test_pinyin_rejects_invalid_letters(self):
+    def test_pinyin_accepts_english_letters(self):
         s = make('pinyin')
-        for bad in 'iuv':
-            r = s.handle(('char', bad, ''))
-            self.assertTrue(r.get('bell'), bad)
-            self.assertNotIn('commit', r)
-            self.assertFalse(s.is_composing(), bad)
-        type_keys(s, 'ni')
-        self.assertTrue(s.handle(('char', 'i', '')).get('bell'))
-        self.assertEqual(s.raw, 'ni')
-        self.assertEqual(type_keys(s, 'hao {Enter}'), '你好')
+        for raw in ('i', 'u', 'v', 'git', 'GitHub', 'info'):
+            type_keys(s, raw)
+            self.assertTrue(s.is_composing(), raw)
+            self.assertEqual(s.view()['preedit'], raw)
+            self.assertIsNone(s.view()['candidates'], raw)
+            self.assertEqual(type_keys(s, '{Enter}'), raw)
         type_keys(s, 'zgr')
         self.assertEqual(s.raw, 'zgr')
-        type_keys(s, '{Escape}')
+        self.assertEqual(type_keys(s, '{Escape}'), '')
 
 
 class ShellCheckTest(unittest.TestCase):
@@ -1080,7 +1149,6 @@ class FontTest(unittest.TestCase):
         self.assertFalse(self.fonts.chooser_filter(self._Family('DejaVu Sans', False), None))
         self.need('DejaVu Sans Mono')
         self.assertTrue(self.fonts.chooser_filter(self._Family('DejaVu Sans Mono', True), None))
-
 
 if __name__ == '__main__':
     unittest.main()

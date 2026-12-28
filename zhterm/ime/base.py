@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
-"""三種輸入法共用的組字區規則（比照微軟注音實測結果）
+"""三種輸入法共用的介面與基礎工具
 
-  - 組字區依序放中文、符號、數字（不會因為打了符號或數字就把前面的中文送出），按 Enter 才送出
-  - 不按 Ctrl 的符號為半形（全形模式時為全形）；組字區空的時直接輸出，有內容時依序放進組字區
-  - Ctrl + 符號鍵的中文符號一律放進組字區；放入時，沒打完的注音（或倉頡碼）會被刪掉
-  - 切換成英文時，沒打完的注音（倉頡碼）刪掉，已組好的字留在組字區，之後打的英文也依序放進組字區
+  - 注音：比照 Windows 11 微軟注音（組字區依序放中文、符號、數字，按 Enter 送出）
+  - 拼音：比照微軟／搜狗拼音（選完即上屏、單按中文標點、Enter／Shift 送出原始英文）
+  - 倉頡：比照傳統微軟倉頡（按 Space 查字、無重碼直出、有重碼彈候選窗並可 Space 翻頁）
 """
 
 from .punctuation import full_width_text
@@ -35,3 +34,10 @@ class SchemeBase(object):
 
     def _limit(self):
         return max(4, int(self.options.get('max_syllables', 20)))
+
+    def has_window(self):
+        return False
+
+    def has_candidate_window(self):
+        """目前是否開啟可用 1–9（含數字鍵盤）直接選字的候選窗（不含注音關聯詞）"""
+        return self.has_window()

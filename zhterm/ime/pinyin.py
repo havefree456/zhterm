@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
-"""拼音輸入（無聲調，輸出繁體），支援整句轉換、分段選字、聲母簡拼（例如 zgr → 中國人）
+"""拼音輸入（無聲調，輸出繁體），比照微軟／搜狗拼音的原生操作
 
-  a–z    拼音（ü 可用 v 代替，例如 lv、nve）
-  '      音節分隔（例如 xi'an）
-  空白鍵  選擇反白的候選字
-  1–9    選擇候選字
-  - =    上一頁／下一頁
-  Enter  送出組字區
-選好的字留在組字區，符號、數字依序放進組字區（見 base.py），按 Enter 才送出
+  a–z / A–Z  拼音（ü 可用 v 代替，例如 lv、nve）或原始英文字母（如 git、GitHub）
+  '          音節分隔（例如 xi'an）
+  空白鍵      選擇反白的候選字（無候選字時直接送出原始英文＋空白）
+  1–9        選擇候選字；全部音節選完立即上屏
+  - =        上一頁／下一頁
+  Enter      送出原始英文字母（與微軟／搜狗拼音相同）
+  Shift      切換英文時直接送出已選字＋原始英文字母
+  標點符號    單按即輸出中文標點（如 , → ，、? → ？）；數字後的 . , 維持半形
 """
 
 from .dictionary import walk, apply_preference, learned_score
@@ -21,7 +22,10 @@ MAX_ITEMS = 600
 MAX_RAW = 60
 MAX_SEGS = 20
 DIGITS = '123456789'
-LOWER = 'abcdefghijklmnopqrstuvwxyz'
+
+
+def _is_ascii_letter(ch):
+    return len(ch) == 1 and ('a' <= ch <= 'z' or 'A' <= ch <= 'Z')
 
 
 class PinyinScheme(SchemeBase):
@@ -37,13 +41,23 @@ class PinyinScheme(SchemeBase):
 
     def reset(self):
         self.raw = ''
-        self.parts = []     # 組字區中已選好的部分 [(text, 拼音字母；原樣輸出的字元為 None)]
+        self.parts = []     # 已選好的前半段 [(text, 對應的原始拼音字母)]
         self.segs = []
         self.cand = None
         self._cache = {}
 
     def is_composing(self):
         return bool(self.raw) or bool(self.parts)
+
+    def has_window(self):
+        return self.cand is not None and len(self.cand) > 0
+
+    def symbol_text(self, ch, last_char=''):
+        """拼音依原生習慣：單按標點符號即輸出中文標點（不受 chinese_punctuation_without_ctrl 限制）"""
+        return self.punct.convert(ch, last_char) or ch
+
+    def _has_raw(self):
+        return any(s.kind == 'raw' for s in self.segs)
 
     def handle(self, inp):
         if inp[0] == 'char':
@@ -52,17 +66,11 @@ class PinyinScheme(SchemeBase):
 
     # ------------------------------------------------------------------
     def _char(self, ch, last_char):
-        # 中文模式只輸入中文：大寫字母（Caps Lock 或 Shift）一律當成小寫的拼音
-        if len(ch) == 1 and 'A' <= ch <= 'Z':
-            ch = ch.lower()
-        if len(ch) == 1 and ch in LOWER:
+        if _is_ascii_letter(ch):
             if len(self.raw) >= MAX_RAW:
                 return {'bell': '拼音過長，請先選字或按 Enter 送出'}
             nxt = self.raw + ch
-            segs = self.table.segment(nxt)
-            # 不接受組不成拼音的字母（例如以 i、u、v 開頭），避免把英文字母當成結果送出
-            if any(s.kind == 'raw' for s in segs):
-                return {'bell': '「%s」不是有效的拼音' % nxt.replace("'", '')}
+            segs = self.table.segment(nxt.lower())
             if len(segs) > MAX_SEGS:
                 return {'bell': '拼音過長，請先選字或按 Enter 送出'}
             self.raw = nxt
@@ -70,7 +78,6 @@ class PinyinScheme(SchemeBase):
             return {}
 
         if self.raw:
-            # 有還沒轉換的拼音（候選字視窗開著）：分隔、選字、翻頁
             if ch == "'":
                 if not self.raw.endswith("'"):
                     self.raw += "'"
@@ -80,51 +87,59 @@ class PinyinScheme(SchemeBase):
                 item = self.cand.pick(int(ch) - 1) if self.cand else None
                 return self._select(item) if item else {}
             if ch == ' ':
-                item = self.cand.current() if self.cand else None
-                return self._select(item) if item else {}
-            if ch == '-':
-                if self.cand:
-                    self.cand.prev_page()
+                if self.cand and len(self.cand) > 0:
+                    return self._select(self.cand.current())
+                out = ''.join(t for (t, _r) in self.parts) + self._width(self.raw + ' ')
+                self.reset()
+                return {'commit': out}
+            if ch == '-' and self.cand and len(self.cand) > 0:
+                self.cand.prev_page()
                 return {}
-            if ch == '=':
-                if self.cand:
-                    self.cand.next_page()
+            if ch == '=' and self.cand and len(self.cand) > 0:
+                self.cand.next_page()
                 return {}
-            if ch == '0':
+            if ch == '0' and self.cand and len(self.cand) > 0:
                 return {}
+        elif self.parts and ch == ' ':
+            out = ''.join(t for (t, _r) in self.parts)
+            self.reset()
+            return {'commit': out}
 
-        # 其他字元（標點、符號、數字）：半形；組字區有內容時依序放進組字區
-        if self.options.get('chinese_punct'):   # 舊版標點：先把拼音轉好，才能判斷前一個字
-            self._freeze()
-            last_char = last_char_of(''.join(t for (t, _r) in self.parts)) or last_char
-        return self.type_literal(self.symbol_text(ch, last_char))
+        # 其他字元（標點、符號、數字）：若有未選拼音則先轉換，並與符號一起立即上屏
+        prefix = self._convert_pending() if self.is_composing() else ''
+        prev = last_char_of(prefix) or last_char
+        sym = self._width(self.symbol_text(ch, prev))
+        self.reset()
+        return {'commit': prefix + sym}
+
+    def _convert_pending(self):
+        out = ''.join(t for (t, _r) in self.parts)
+        if self.segs and not self._has_raw():
+            out += self._sentence(len(self.segs)) or self._width(self.raw)
+        elif self.raw:
+            out += self._width(self.raw)
+        return out
 
     def _insert_literal(self, text):
-        """把字元依序放進組字區：還沒轉換的拼音先轉成中文"""
-        self._freeze()
-        self.parts.extend((ch, None) for ch in text)
-        return self._check_limit()
+        """Ctrl+符號、特殊輸入或非 1–9 數字鍵盤：先轉換前置拼音再與字元一起立即上屏"""
+        prefix = self._convert_pending() if self.is_composing() else ''
+        self.reset()
+        return {'commit': prefix + text}
 
     def _check_limit(self):
-        """組字區太長時，自動送出最前面選好的部分"""
+        """組字區太長時，自動送出最前面已選好的部分"""
         out = ''
         while len(self.parts) > 1 and sum(len(t) for (t, _r) in self.parts) > self._limit():
             out += self.parts.pop(0)[0]
         return {'commit': out} if out else {}
 
     def leave_chinese(self):
-        """切換成英文：還沒轉換的拼音字母當成英文留在組字區"""
-        if self.raw:
-            self.parts.extend((ch, None) for ch in self.raw.replace("'", ''))   # 逐字保留，Backspace 一次刪一個
-            self.raw = ''
-            self._refresh()
-
-    def _freeze(self):
-        if self.raw:
-            text = (self._sentence(len(self.segs)) if self.segs else None) or self.raw
-            self.parts.append((text, self.raw))
-            self.raw = ''
-            self._refresh()
+        """切換成英文：直接送出已選字＋原始英文字母並清空組字區"""
+        if not self.is_composing():
+            return ''
+        out = ''.join(t for (t, _r) in self.parts) + self._width(self.raw)
+        self.reset()
+        return out
 
     def _key(self, name):
         if not self.is_composing():
@@ -134,7 +149,7 @@ class PinyinScheme(SchemeBase):
                 self.raw = self.raw[:-1]
             elif self.parts:
                 _text, raw = self.parts.pop()
-                if raw:   # 選好的字：還原成拼音字母重新轉換
+                if raw:   # 選好的前半段：還原成拼音字母重新選擇
                     self.raw = raw
             if not self.raw and not self.parts:
                 self.reset()
@@ -142,8 +157,10 @@ class PinyinScheme(SchemeBase):
                 self._refresh()
             return {}
         if name == 'Enter':
-            # 送出整個組字區（轉換後的中文；不送出英文字母）
-            return {'commit': self.flush()}
+            # 原生微軟／搜狗拼音：Enter 送出原始英文字母
+            out = ''.join(t for (t, _r) in self.parts) + self._width(self.raw)
+            self.reset()
+            return {'commit': out}
         if name == 'Escape':
             self.reset()
             return {}
@@ -171,14 +188,12 @@ class PinyinScheme(SchemeBase):
                 self.cand.next_page()
         return {}
 
-    def has_window(self):
-        return self.cand is not None and len(self.cand) > 0
-
     # ------------------------------------------------------------------
     def _refresh(self):
         self._cache = {}
-        self.segs = self.table.segment(self.raw)
-        self.cand = CandidateList(self._build_candidates(), self.options['page_size']) if self.segs else None
+        self.segs = self.table.segment(self.raw.lower())
+        items = self._build_candidates() if self.segs else []
+        self.cand = CandidateList(items, self.options['page_size']) if items else None
 
     def _pref_key(self, i, j):
         segs = self.segs[i:j]
@@ -193,10 +208,7 @@ class PinyinScheme(SchemeBase):
             return self._cache[ck]
         segs = self.segs[i:j]
         result = ()
-        if any(s.kind == 'raw' for s in segs):
-            if j - i == 1:
-                result = ((segs[0].text, -100.0),)
-        else:
+        if not any(s.kind == 'raw' for s in segs):
             merged = {}
 
             def add_all(entries):
@@ -251,6 +263,8 @@ class PinyinScheme(SchemeBase):
         return ''.join(t for (_s, _e, t) in segs) if segs else None
 
     def _build_candidates(self):
+        if self._has_raw():
+            return []
         n = len(self.segs)
         items = []
         seen = set()
@@ -284,21 +298,27 @@ class PinyinScheme(SchemeBase):
             self.user.pick(pk, item['text'])
         self.parts.append((item['text'], self.raw[:end]))
         self.raw = self.raw[end:]
-        self._refresh()   # 選好的字留在組字區，按 Enter 才送出
+        if not self.raw:
+            out = ''.join(t for (t, _r) in self.parts)
+            self.reset()
+            return {'commit': out}
+        self._refresh()
         return self._check_limit()
 
     def flush(self):
-        """送出整句轉換結果"""
-        out = ''.join(t for (t, _r) in self.parts)
-        if self.segs:
-            out += self._sentence(len(self.segs)) or self.raw
+        """送出轉換結果（若含無法切分的原始英文字母則維持原樣）"""
+        out = self._convert_pending()
         self.reset()
         return out
 
     def view(self):
-        pre = ''.join(t for (t, _r) in self.parts) + "'".join(s.text for s in self.segs)
-        if self.raw.endswith("'"):
-            pre += "'"
+        if self._has_raw():
+            raw_display = self.raw
+        else:
+            raw_display = "'".join(self.raw[s.start:s.end] for s in self.segs)
+            if self.raw.endswith("'"):
+                raw_display += "'"
+        pre = ''.join(t for (t, _r) in self.parts) + raw_display
         return {
             'preedit': pre,
             'caret': None,
