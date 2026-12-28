@@ -39,6 +39,7 @@ from .ime.punctuation import ctrl_symbol, full_width_char, full_width_text  # no
 from .ime.special import SpecialInput  # noqa: E402
 from .keystate import MODIFIER_KEYS, SHIFT_KEYS, ShiftKeyTracker  # noqa: E402
 from .shellcheck import csh_locale_problem  # noqa: E402
+from .proc import find_running_program, terminate_session  # noqa: E402
 
 APP_ID = 'org.zhterm.Zhterm'
 CARET = '▏'
@@ -347,6 +348,29 @@ def preedit_markup(view):
 
 
 # ----------------------------------------------------------------------
+def _schedule_reap(pid):
+    """關閉分頁後非同步回收子程序，避免成為 zombie。
+
+    透過 idle_add 延後執行，確保 Vte.Terminal 已先釋放內部 child_watch。
+    """
+    if not pid or pid <= 0:
+        return
+
+    def try_reap():
+        try:
+            done, _status = os.waitpid(pid, os.WNOHANG)
+        except OSError:
+            return False
+        if done == 0 and hasattr(GLib, 'child_watch_add'):
+            try:
+                GLib.child_watch_add(GLib.PRIORITY_DEFAULT, pid, lambda *a: None)
+            except (TypeError, ValueError):
+                pass
+        return False
+
+    GLib.idle_add(try_reap)
+
+
 class TermPage(Gtk.Overlay):
     """一個分頁：VTE 終端機 + 捲軸 + 候選字表格（浮在終端機左下角，不會改變終端機大小）"""
 
@@ -386,6 +410,11 @@ class TermPage(Gtk.Overlay):
         self.auto_title = '終端機 %d' % self.number
         self.custom_title = None
         self.pid = None
+        self._is_command = False
+        self._exited = False
+        self._cleaned = False
+        self._term_signals = []
+        self.tab_label = None
 
     @property
     def title(self):
@@ -402,7 +431,8 @@ class TermPage(Gtk.Overlay):
         term.set_scroll_on_output(cfg.scroll_on_output)
         term.set_scroll_on_keystroke(cfg.scroll_on_keystroke)
 
-    def spawn(self, argv, cwd):
+    def spawn(self, argv, cwd, is_command=False):
+        self._is_command = bool(is_command)
         argv, im_unset = child_argv(argv, cwd)
         envv = child_environment(self.window.x11_id(), im_unset)
         flags = GLib.SpawnFlags.SEARCH_PATH
@@ -411,26 +441,42 @@ class TermPage(Gtk.Overlay):
                 ok, pid = self.term.spawn_sync(Vte.PtyFlags.DEFAULT, cwd, argv, envv, flags, None, None, None)
                 self.pid = pid
             else:
-                self.term.spawn_async(Vte.PtyFlags.DEFAULT, cwd, argv, envv, flags, None, None, -1, None, None, None)
+                def on_spawn(term, pid, err, *user_data):
+                    if err is not None:
+                        if not self._cleaned:
+                            term.feed(('無法執行 %s：%s\r\n' % (' '.join(argv), err.message)).encode('utf-8'))
+                        return
+                    self.pid = pid
+                    if self._cleaned and pid and pid > 0:
+                        terminate_session(pid)
+                        _schedule_reap(pid)
+
+                try:
+                    self.term.spawn_async(Vte.PtyFlags.DEFAULT, cwd, argv, envv, flags,
+                                          None, None, -1, None, on_spawn, None)
+                except TypeError:
+                    self.term.spawn_async(Vte.PtyFlags.DEFAULT, cwd, argv, envv, flags,
+                                          None, None, -1, None, on_spawn)
         except GLib.Error as err:
             self.term.feed(('無法執行 %s：%s\r\n' % (' '.join(argv), err.message)).encode('utf-8'))
 
-    def running_program(self):
-        """shell 中正在執行的程式名稱（沒有則回傳 None）"""
+    def mark_exited(self):
+        self._exited = True
+
+    def _fg_pgrp(self):
         pty = self.term.get_pty()
-        if pty is None or not self.pid:
+        if pty is None:
             return None
         try:
-            pgrp = os.tcgetpgrp(pty.get_fd())
+            return os.tcgetpgrp(pty.get_fd())
         except OSError:
             return None
-        if pgrp <= 0 or pgrp == self.pid:
+
+    def running_program(self):
+        """分頁中仍在執行的程式名稱（沒有則回傳 None）"""
+        if self._exited or self._cleaned or not self.pid:
             return None
-        try:
-            with open('/proc/%d/comm' % pgrp) as f:
-                return f.read().strip() or '程式'
-        except (IOError, OSError):
-            return '程式'
+        return find_running_program(self.pid, fg_pgrp=self._fg_pgrp(), is_command=self._is_command)
 
     def show_table(self, markup, font):
         self.table_label.override_font(font)
@@ -439,6 +485,30 @@ class TermPage(Gtk.Overlay):
 
     def hide_table(self):
         self.table_box.hide()
+
+    def cleanup(self, terminate=True, destroy=True):
+        """終止分頁內程序、釋放 PTY 與斷開循環參考。"""
+        if self._cleaned:
+            return
+        self._cleaned = True
+        pid = self.pid
+        exited = self._exited
+        if terminate and not exited and pid:
+            terminate_session(pid, self._fg_pgrp())
+        for hid in self._term_signals:
+            if self.term.handler_is_connected(hid):
+                self.term.disconnect(hid)
+        self._term_signals = []
+        if hasattr(self.term, 'set_pty'):
+            self.term.set_pty(None)
+        if self.tab_label is not None:
+            self.tab_label.cleanup(destroy=destroy)
+            self.tab_label = None
+        self.window = None
+        if destroy:
+            self.destroy()
+        if terminate and not exited and pid:
+            _schedule_reap(pid)
 
 
 class TabLabel(Gtk.EventBox):
@@ -459,18 +529,28 @@ class TabLabel(Gtk.EventBox):
         close.set_focus_on_click(False)
         close.get_style_context().add_class('zh-tab-close')
         close.set_tooltip_text('關閉分頁')
-        close.connect('clicked', lambda *a: window.request_close_tab(page))
+        self._close_btn = close
+        self._close_hid = close.connect('clicked', self._on_close)
         box.pack_start(self.label, True, True, 0)
         box.pack_start(close, False, False, 0)
         self.add(box)
         self.set_tooltip_text('按兩下可重新命名')
-        self.connect('button-press-event', self._on_button)
+        self._btn_hid = self.connect('button-press-event', self._on_button)
         self.show_all()
 
     def update(self):
+        if self.window is None or self.page is None:
+            return
         self.label.set_text(self.page.title)
 
+    def _on_close(self, *a):
+        if self.window is None or self.page is None:
+            return
+        self.window.request_close_tab(self.page)
+
     def _on_button(self, widget, event):
+        if self.window is None or self.page is None:
+            return False
         if event.type == Gdk.EventType._2BUTTON_PRESS and event.button == 1:
             self.window.rename_tab(self.page)
             return True
@@ -482,6 +562,20 @@ class TabLabel(Gtk.EventBox):
                 self.window.popup_tab_menu(self.page, event)
                 return True
         return False
+
+    def cleanup(self, destroy=True):
+        if self._close_btn is not None and self._close_hid:
+            if self._close_btn.handler_is_connected(self._close_hid):
+                self._close_btn.disconnect(self._close_hid)
+        self._close_hid = None
+        if self._btn_hid and self.handler_is_connected(self._btn_hid):
+            self.disconnect(self._btn_hid)
+        self._btn_hid = None
+        self._close_btn = None
+        self.window = None
+        self.page = None
+        if destroy:
+            self.destroy()
 
 
 class ZhTermWindow(Gtk.ApplicationWindow):
@@ -633,13 +727,15 @@ class ZhTermWindow(Gtk.ApplicationWindow):
     def add_tab(self, argv=None, cwd=None):
         page = TermPage(self, self.cfg)
         term = page.term
-        term.connect('key-press-event', self._on_key, page)
-        term.connect('key-release-event', self._on_key_release, page)
-        term.connect('button-press-event', self._on_button)
-        term.connect('scroll-event', self._on_scroll)
-        term.connect('child-exited', self._on_child_exited, page)
-        term.connect('window-title-changed', self._on_title, page)
-        term.connect('selection-changed', self._on_selection_changed)
+        page._term_signals = [
+            term.connect('key-press-event', self._on_key, page),
+            term.connect('key-release-event', self._on_key_release, page),
+            term.connect('button-press-event', self._on_button),
+            term.connect('scroll-event', self._on_scroll),
+            term.connect('child-exited', self._on_child_exited, page),
+            term.connect('window-title-changed', self._on_title, page),
+            term.connect('selection-changed', self._on_selection_changed),
+        ]
 
         page.tab_label = TabLabel(self, page)
         idx = self.notebook.append_page(page, page.tab_label)
@@ -655,13 +751,15 @@ class ZhTermWindow(Gtk.ApplicationWindow):
                 cwd = None
             if not cwd or not os.path.isdir(cwd):
                 cwd = os.path.expanduser('~')
-        page.spawn(argv or self._shell_argv(), cwd)
+        page.spawn(argv or self._shell_argv(), cwd, is_command=bool(argv))
         self._apply_cursor_color(page)
         term.grab_focus()
         return page
 
     def _update_tabs_visible(self):
-        self.notebook.set_show_tabs(self.cfg.always_show_tabs or self.notebook.get_n_pages() > 1)
+        self.notebook.set_show_tabs(
+            self.cfg.always_show_tabs or self.notebook.get_n_pages() > 1 or self._ime_popover is not None
+        )
 
     def _shell_argv(self):
         """設定中的 Shell 可以帶參數（例如 /bin/bash -l）"""
@@ -699,18 +797,21 @@ class ZhTermWindow(Gtk.ApplicationWindow):
 
     def close_tab(self, page):
         self._shift.cancel_for_page(page)
+        pop = None
         if self.ime_target_page is page:   # 改名框開著時分頁被關閉：關閉改名框並恢復送給終端機
             pop = self._ime_popover
             self._ime_popover = None
             self.ime_target = None
             self.ime_target_page = None
-            if pop is not None:
-                pop.popdown() if hasattr(pop, 'popdown') else pop.hide()
         if self.compose_page is page:
             self._discard_composition()
         n = self.notebook.page_num(page)
         if n >= 0:
             self.notebook.remove_page(n)
+        if pop is not None:
+            pop.popdown() if hasattr(pop, 'popdown') else pop.hide()
+            pop.destroy()
+        page.cleanup(terminate=not page._exited, destroy=True)
         if self.notebook.get_n_pages() == 0:
             self._closing = True
             self.destroy()
@@ -722,7 +823,12 @@ class ZhTermWindow(Gtk.ApplicationWindow):
 
     def _on_destroy(self, *args):
         self._closing = True
+        self._ime_popover = None
+        self.ime_target = None
+        self.ime_target_page = None
         self._shift.reset()
+        for page in list(self.pages()):
+            page.cleanup(terminate=not page._exited, destroy=False)
         if self._message_timer:
             GLib.source_remove(self._message_timer)
             self._message_timer = None
@@ -757,6 +863,7 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         return ok
 
     def _on_child_exited(self, term, status, page):
+        page.mark_exited()
         self.close_tab(page)
 
     def _on_title(self, term, page):
@@ -766,7 +873,8 @@ class ZhTermWindow(Gtk.ApplicationWindow):
         self._update_title(page)
 
     def _update_title(self, page):
-        page.tab_label.update()
+        if page.tab_label is not None:
+            page.tab_label.update()
         if page is self.current_page():
             self.set_title(page.title)
 
@@ -815,7 +923,7 @@ class ZhTermWindow(Gtk.ApplicationWindow):
             pop.popdown() if hasattr(pop, 'popdown') else pop.hide()
 
         def closed(*a):
-            if self.ime_target is None:
+            if not self._closing and self.ime_target is None:
                 self._update_tabs_visible()
                 # 焦點回到目前顯示的分頁（從其他分頁的右鍵選單改名時，被改名的分頁不是目前的分頁）
                 current = self.current_page()
@@ -838,6 +946,7 @@ class ZhTermWindow(Gtk.ApplicationWindow):
                 self.ime_target_page = None
             if self._page_alive(page):
                 closed()
+            GLib.idle_add(lambda: (pop.destroy(), False)[1])
 
         entry.connect('key-press-event', key_press)
         entry.connect('key-release-event', key_release)
